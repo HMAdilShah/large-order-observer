@@ -129,8 +129,8 @@ class HyperliquidClient {
 
   Future<List<LargeOrder>> fetchBookWalls(
     List<MarketCoin> markets, {
-    double minUsd = 75000,
-    int maxMarkets = 48,
+    double minUsd = 50000,
+    int maxMarkets = 80,
   }) async {
     // Prefer one coin per Exness pair so coverage is wide, then fill by volume.
     final picked = <MarketCoin>[];
@@ -148,8 +148,8 @@ class HyperliquidClient {
     }
     final top = picked;
     final chunks = <List<LargeOrder>>[];
-    for (var i = 0; i < top.length; i += 8) {
-      final slice = top.sublist(i, i + 8 > top.length ? top.length : i + 8);
+    for (var i = 0; i < top.length; i += 12) {
+      final slice = top.sublist(i, i + 12 > top.length ? top.length : i + 12);
       final part = await Future.wait(slice.map((market) async {
         try {
           final body = <String, dynamic>{
@@ -285,7 +285,7 @@ class HyperliquidClient {
 
   /// Full autonomous snapshot: volumes + book walls + silent whale book.
   Future<({List<LargeOrder> orders, List<PairVolumeStat> volumes})>
-      fetchAutonomousFeed({double minUsd = 75000}) async {
+      fetchAutonomousFeed({double minUsd = 50000}) async {
     final markets = await discoverExnessMarkets();
     final volumes = <String, double>{
       for (final pair in ExnessPairs.allPairs) pair: 0.0,
@@ -309,8 +309,12 @@ class HyperliquidClient {
         return a.pair.compareTo(b.pair);
       });
 
-    final walls = await fetchBookWalls(markets, minUsd: minUsd, maxMarkets: 48);
-    final whale = await fetchSilentWhaleOrders(minUsd: minUsd);
+    final parts = await Future.wait([
+      fetchBookWalls(markets, minUsd: minUsd, maxMarkets: 80),
+      fetchSilentWhaleOrders(minUsd: minUsd),
+    ]);
+    final walls = parts[0];
+    final whale = parts[1];
     final map = <String, LargeOrder>{};
     for (final order in [...walls, ...whale]) {
       map[order.id] = order;

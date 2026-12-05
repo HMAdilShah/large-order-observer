@@ -43,7 +43,7 @@ class ObserverController extends ChangeNotifier {
   Timer? _timer;
   bool _primed = false;
 
-  double minUsd = 75000;
+  double minUsd = 50000;
   bool notificationsOn = true;
   bool watching = false;
   bool loading = false;
@@ -100,29 +100,31 @@ class ObserverController extends ChangeNotifier {
       pairStats.where((row) => row.dayVolumeUsd > 0 || row.totalFlow > 0).toList();
 
   List<FocusAlert> get focusAlerts {
-    final rows = activePairStats.take(12).toList();
+    // Prefer pairs with both volume and a clear wall side.
+    final ranked = [...activePairStats]..sort((a, b) {
+      final aScore = a.dayVolumeUsd + a.totalFlow * 1.4;
+      final bScore = b.dayVolumeUsd + b.totalFlow * 1.4;
+      return bScore.compareTo(aScore);
+    });
+    final rows = ranked.take(16).toList();
     if (rows.isEmpty) {
-      return ExnessPairs.allPairs.take(12).map((pair) {
+      return ExnessPairs.allPairs.take(16).map((pair) {
         return FocusAlert(
           pair: pair,
           direction: 'Neutral',
           dayVolumeUsd: 0,
           flowUsd: 0,
-          reason: 'Waiting for live Exness volume',
+          reason: 'Waiting',
         );
       }).toList();
     }
     return rows.map((row) {
-      final direction = row.directionLabel;
-      final reason = row.totalFlow > 0
-          ? 'Large ${direction.toLowerCase()} walls with ${Moneyish.usd(row.dayVolumeUsd)} day volume'
-          : 'Highest Exness day volume right now';
       return FocusAlert(
         pair: row.pair,
-        direction: direction,
+        direction: row.directionLabel,
         dayVolumeUsd: row.dayVolumeUsd,
         flowUsd: row.totalFlow,
-        reason: reason,
+        reason: row.directionLabel,
       );
     }).toList();
   }
@@ -153,20 +155,13 @@ class ObserverController extends ChangeNotifier {
     final when = lastSync;
     final stamp = when == null ? '—' : Moneyish.asOf(when);
     final top = topPair;
-    if (top == null) {
-      return 'As of $stamp, scanning all Exness pairs for large orders.';
-    }
-    final dir = overallDirection;
-    return 'As of $stamp, situation is Focus $dir. '
-        'Highest volume is ${top.pair} (${ExnessPairs.label(top.pair)}) '
-        'at ${Moneyish.usd(top.dayVolumeUsd)} day volume'
-        '${top.totalFlow > 0 ? ', large-order side ${top.directionLabel}' : ''}. '
-        'Covering $coveredPairs live Exness markets.';
+    if (top == null) return 'As of $stamp · scanning Exness books';
+    return 'As of $stamp · Focus $overallDirection · Trade ${top.pair} ${top.directionLabel} · Day ${Moneyish.usd(top.dayVolumeUsd)} · $coveredPairs live';
   }
 
   Future<void> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
-    minUsd = prefs.getDouble('minUsd') ?? 75000;
+    minUsd = prefs.getDouble('minUsd') ?? 50000;
     notificationsOn = prefs.getBool('notificationsOn') ?? true;
     notifyListeners();
   }
@@ -192,7 +187,7 @@ class ObserverController extends ChangeNotifier {
     notifyListeners();
     await refresh();
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 10), (_) => refresh());
+    _timer = Timer.periodic(const Duration(seconds: 6), (_) => refresh());
   }
 
   void stop() {

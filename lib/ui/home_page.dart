@@ -42,270 +42,387 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
+  Color _dirColor(String direction) {
+    if (direction == 'Buy') return AppTheme.buy;
+    if (direction == 'Sell') return AppTheme.sell;
+    return AppTheme.muted;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final top = c.topPair;
     final direction = c.overallDirection;
-    final directionColor = direction == 'Buy'
-        ? AppTheme.buy
-        : direction == 'Sell'
-            ? AppTheme.sell
-            : AppTheme.muted;
-    final age = c.lastSync == null
-        ? ''
-        : '${DateTime.now().difference(c.lastSync!).inSeconds}s ago';
+    final directionColor = _dirColor(direction);
+    final top = c.topPair;
+    final ageSec = c.lastSync == null
+        ? null
+        : DateTime.now().difference(c.lastSync!).inSeconds;
+    final asOf = c.lastSync == null ? '—' : MoneyFormat.asOf(c.lastSync!);
+    final alerts = c.focusAlerts;
+    final orders = c.orders.take(24).toList();
+    final rows = c.pairStats;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Exness large order desk'),
-        actions: [
-          Switch(
-            value: c.notificationsOn,
-            onChanged: (value) => c.saveSettings(notify: value),
-          ),
-          const Padding(
-            padding: EdgeInsets.only(right: 8),
-            child: Center(
-              child: Text('Alerts', style: TextStyle(fontSize: 12)),
-            ),
-          ),
-          IconButton(
-            tooltip: 'Refresh',
-            onPressed: c.loading ? null : c.refresh,
-            icon: c.loading
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh),
-          ),
-        ],
-      ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final wide = constraints.maxWidth >= 1040;
-          final alerts = _FocusAlerts(controller: c);
-          final feed = _OrderFeed(controller: c);
-          final stats = _StatsColumn(controller: c);
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _HeroStrip(
-                  direction: direction,
-                  directionColor: directionColor,
-                  situation: c.situationLine,
-                  topPair: top,
-                  age: age,
-                  coveredPairs: c.coveredPairs,
-                  totalPairs: ExnessPairs.allPairs.length,
-                  error: c.error,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+          child: Column(
+            children: [
+              _DecisionBar(
+                direction: direction,
+                directionColor: directionColor,
+                asOf: asOf,
+                ageSec: ageSec,
+                top: top,
+                covered: c.coveredPairs,
+                total: ExnessPairs.allPairs.length,
+                loading: c.loading,
+                error: c.error,
+                notificationsOn: c.notificationsOn,
+                onToggleNotify: (v) => c.saveSettings(notify: v),
+                onRefresh: c.loading ? null : c.refresh,
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 52,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: alerts.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 6),
+                  itemBuilder: (context, index) {
+                    final alert = alerts[index];
+                    final color = _dirColor(alert.direction);
+                    return Container(
+                      width: 148,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.panel,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: color.withValues(alpha: 0.55)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                '#${index + 1} ${alert.pair}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              const Spacer(),
+                              Text(
+                                alert.direction.toUpperCase(),
+                                style: TextStyle(
+                                  color: color,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Day ${MoneyFormat.usd(alert.dayVolumeUsd)} · Wall ${MoneyFormat.usd(alert.flowUsd)}',
+                            style: const TextStyle(
+                              color: AppTheme.muted,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
-                const SizedBox(height: 12),
-                Expanded(
-                  child: wide
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(flex: 4, child: alerts),
-                            const SizedBox(width: 12),
-                            Expanded(flex: 5, child: feed),
-                            const SizedBox(width: 12),
-                            Expanded(flex: 4, child: stats),
-                          ],
-                        )
-                      : ListView(
-                          children: [
-                            SizedBox(height: 320, child: alerts),
-                            const SizedBox(height: 12),
-                            SizedBox(height: 360, child: feed),
-                            const SizedBox(height: 12),
-                            SizedBox(height: 420, child: stats),
-                          ],
-                        ),
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final wide = constraints.maxWidth >= 900;
+                    final board = _PairBoard(rows: rows);
+                    final walls = _WallStrip(orders: orders);
+                    if (!wide) {
+                      return Column(
+                        children: [
+                          Expanded(flex: 3, child: board),
+                          const SizedBox(height: 8),
+                          Expanded(flex: 2, child: walls),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(flex: 7, child: board),
+                        const SizedBox(width: 8),
+                        Expanded(flex: 3, child: walls),
+                      ],
+                    );
+                  },
                 ),
-              ],
-            ),
-          );
-        },
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 }
 
-class _HeroStrip extends StatelessWidget {
-  const _HeroStrip({
+class _DecisionBar extends StatelessWidget {
+  const _DecisionBar({
     required this.direction,
     required this.directionColor,
-    required this.situation,
-    required this.topPair,
-    required this.age,
-    required this.coveredPairs,
-    required this.totalPairs,
+    required this.asOf,
+    required this.ageSec,
+    required this.top,
+    required this.covered,
+    required this.total,
+    required this.loading,
     required this.error,
+    required this.notificationsOn,
+    required this.onToggleNotify,
+    required this.onRefresh,
   });
 
   final String direction;
   final Color directionColor;
-  final String situation;
-  final PairVolumeStat? topPair;
-  final String age;
-  final int coveredPairs;
-  final int totalPairs;
+  final String asOf;
+  final int? ageSec;
+  final PairVolumeStat? top;
+  final int covered;
+  final int total;
+  final bool loading;
   final String? error;
+  final bool notificationsOn;
+  final ValueChanged<bool> onToggleNotify;
+  final VoidCallback? onRefresh;
 
   @override
   Widget build(BuildContext context) {
+    final call = top == null
+        ? 'Scanning…'
+        : '${top!.pair} ${top!.directionLabel.toUpperCase()}';
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF1A2433), Color(0xFF101821)],
-        ),
+        color: AppTheme.panel,
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: AppTheme.line),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
         children: [
-          Wrap(
-            spacing: 18,
-            runSpacing: 10,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                'Focus $direction',
-                style: TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w800,
-                  color: directionColor,
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: directionColor.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: directionColor),
+            ),
+            child: Text(
+              'FOCUS ${direction.toUpperCase()}',
+              style: TextStyle(
+                color: directionColor,
+                fontWeight: FontWeight.w900,
+                fontSize: 18,
+                letterSpacing: 0.4,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'As of $asOf · ${ageSec == null ? 'warming' : '${ageSec}s ago'} · Trade $call',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
                 ),
-              ),
-              Text(
-                age.isEmpty ? 'Updating…' : 'Updated $age · every 10s',
-                style: const TextStyle(color: AppTheme.accent, fontSize: 13),
-              ),
-              Text(
-                '$coveredPairs live / $totalPairs Exness pairs',
-                style: const TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            situation,
-            style: const TextStyle(
-              color: AppTheme.text,
-              fontSize: 15,
-              height: 1.35,
-              fontWeight: FontWeight.w600,
+                const SizedBox(height: 2),
+                Text(
+                  top == null
+                      ? 'Waiting for live books'
+                      : '${top!.pair} ${ExnessPairs.label(top!.pair)} · ${ExnessPairs.groupOf(top!.pair)} · Day ${MoneyFormat.usd(top!.dayVolumeUsd)} · B ${MoneyFormat.usd(top!.buyUsd)} / S ${MoneyFormat.usd(top!.sellUsd)} · $covered/$total pairs live',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: AppTheme.muted, fontSize: 12),
+                ),
+                if (error != null)
+                  Text(
+                    error!,
+                    style: const TextStyle(color: AppTheme.sell, fontSize: 11),
+                  ),
+              ],
             ),
           ),
-          if (topPair != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              'Lead pair · ${topPair!.pair} · ${ExnessPairs.label(topPair!.pair)} · ${ExnessPairs.groupOf(topPair!.pair)} · Day ${MoneyFormat.usd(topPair!.dayVolumeUsd)} · B ${MoneyFormat.usd(topPair!.buyUsd)} / S ${MoneyFormat.usd(topPair!.sellUsd)}',
-              style: const TextStyle(color: AppTheme.muted, fontSize: 13),
-            ),
-          ],
-          if (error != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              error!,
-              style: const TextStyle(color: AppTheme.sell, fontSize: 13),
-            ),
-          ],
+          const Text('Alerts', style: TextStyle(fontSize: 11, color: AppTheme.muted)),
+          Switch(
+            value: notificationsOn,
+            onChanged: onToggleNotify,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          IconButton(
+            tooltip: 'Refresh now',
+            onPressed: onRefresh,
+            icon: loading
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh, size: 20),
+          ),
         ],
       ),
     );
   }
 }
 
-class _FocusAlerts extends StatelessWidget {
-  const _FocusAlerts({required this.controller});
+class _PairBoard extends StatelessWidget {
+  const _PairBoard({required this.rows});
 
-  final ObserverController controller;
+  final List<PairVolumeStat> rows;
 
   @override
   Widget build(BuildContext context) {
-    final alerts = controller.focusAlerts;
-    return Card(
+    return Container(
+      decoration: BoxDecoration(
+        color: AppTheme.panel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.line),
+      ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const Padding(
-            padding: EdgeInsets.fromLTRB(14, 12, 14, 8),
-            child: Text(
-              'Pairs to focus',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            padding: EdgeInsets.fromLTRB(10, 8, 10, 6),
+            child: Row(
+              children: [
+                Expanded(flex: 3, child: Text('PAIR', style: _head)),
+                Expanded(flex: 2, child: Text('GROUP', style: _head)),
+                Expanded(child: Text('DIR', style: _head, textAlign: TextAlign.center)),
+                Expanded(flex: 2, child: Text('BUY', style: _head, textAlign: TextAlign.right)),
+                Expanded(flex: 2, child: Text('SELL', style: _head, textAlign: TextAlign.right)),
+                Expanded(flex: 2, child: Text('DAY VOL', style: _head, textAlign: TextAlign.right)),
+                Expanded(flex: 2, child: Text('WALL', style: _head, textAlign: TextAlign.right)),
+              ],
             ),
           ),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(14, 0, 14, 8),
-            child: Text(
-              'Auto-ranked Exness pairs by day volume and large-order direction.',
-              style: TextStyle(color: AppTheme.muted, fontSize: 12),
-            ),
-          ),
-          const Divider(height: 1),
+          const Divider(height: 1, color: AppTheme.line),
           Expanded(
-            child: alerts.isEmpty
-                ? const Center(
-                    child: Text(
-                      'Loading focus pairs…',
-                      style: TextStyle(color: AppTheme.muted),
-                    ),
-                  )
-                : ListView.separated(
-                    itemCount: alerts.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (context, index) {
-                      final alert = alerts[index];
-                      final color = alert.direction == 'Buy'
-                          ? AppTheme.buy
-                          : alert.direction == 'Sell'
-                              ? AppTheme.sell
-                              : AppTheme.muted;
-                      return ListTile(
-                        dense: true,
-                        leading: CircleAvatar(
-                          radius: 14,
-                          backgroundColor: AppTheme.accent.withValues(alpha: 0.2),
+            child: ListView.builder(
+              itemCount: rows.length,
+              itemExtent: 28,
+              itemBuilder: (context, index) {
+                final row = rows[index];
+                final live = row.dayVolumeUsd > 0 || row.totalFlow > 0;
+                final color = row.direction == OrderSide.buy
+                    ? AppTheme.buy
+                    : row.direction == OrderSide.sell
+                        ? AppTheme.sell
+                        : AppTheme.muted;
+                final textColor = live ? AppTheme.text : AppTheme.muted;
+                return ColoredBox(
+                  color: index.isEven
+                      ? Colors.transparent
+                      : const Color(0xFF121925),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
                           child: Text(
-                            '${index + 1}',
+                            row.pair,
+                            style: TextStyle(
+                              color: textColor,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          flex: 2,
+                          child: Text(
+                            ExnessPairs.groupOf(row.pair),
                             style: const TextStyle(
-                              color: AppTheme.accent,
+                              color: AppTheme.muted,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            live ? row.directionLabel : '—',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: live ? color : AppTheme.muted,
                               fontWeight: FontWeight.w800,
                               fontSize: 12,
                             ),
                           ),
                         ),
-                        title: Text(
-                          '${alert.pair} · ${ExnessPairs.label(alert.pair)}',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        subtitle: Text(
-                          '${alert.reason}\nDay ${MoneyFormat.usd(alert.dayVolumeUsd)} · Walls ${MoneyFormat.usd(alert.flowUsd)}',
-                          style: const TextStyle(
-                            color: AppTheme.muted,
-                            fontSize: 12,
+                        Expanded(
+                          flex: 2,
+                          child: Text(
+                            MoneyFormat.usd(row.buyUsd),
+                            textAlign: TextAlign.right,
+                            style: TextStyle(
+                              color: row.buyUsd > 0 ? AppTheme.buy : AppTheme.muted,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                        isThreeLine: true,
-                        trailing: Text(
-                          alert.direction,
-                          style: TextStyle(
-                            color: color,
-                            fontWeight: FontWeight.w800,
+                        Expanded(
+                          flex: 2,
+                          child: Text(
+                            MoneyFormat.usd(row.sellUsd),
+                            textAlign: TextAlign.right,
+                            style: TextStyle(
+                              color: row.sellUsd > 0 ? AppTheme.sell : AppTheme.muted,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                      );
-                    },
+                        Expanded(
+                          flex: 2,
+                          child: Text(
+                            MoneyFormat.usd(row.dayVolumeUsd),
+                            textAlign: TextAlign.right,
+                            style: TextStyle(
+                              color: textColor,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          flex: 2,
+                          child: Text(
+                            MoneyFormat.usd(row.totalFlow),
+                            textAlign: TextAlign.right,
+                            style: TextStyle(
+                              color: textColor,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
+                );
+              },
+            ),
           ),
         ],
       ),
@@ -313,68 +430,95 @@ class _FocusAlerts extends StatelessWidget {
   }
 }
 
-class _OrderFeed extends StatelessWidget {
-  const _OrderFeed({required this.controller});
+class _WallStrip extends StatelessWidget {
+  const _WallStrip({required this.orders});
 
-  final ObserverController controller;
+  final List<LargeOrder> orders;
 
   @override
   Widget build(BuildContext context) {
-    final orders = controller.orders;
-    return Card(
+    return Container(
+      decoration: BoxDecoration(
+        color: AppTheme.panel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.line),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const Padding(
-            padding: EdgeInsets.fromLTRB(14, 12, 14, 8),
+            padding: EdgeInsets.fromLTRB(10, 8, 10, 6),
             child: Text(
-              'Large orders live',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              'LARGE WALLS NOW',
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+                letterSpacing: 0.4,
+              ),
             ),
           ),
-          const Divider(height: 1),
+          const Divider(height: 1, color: AppTheme.line),
           Expanded(
             child: orders.isEmpty
                 ? const Center(
                     child: Text(
-                      'Scanning Exness-mapped books…',
-                      style: TextStyle(color: AppTheme.muted),
+                      'Loading walls…',
+                      style: TextStyle(color: AppTheme.muted, fontSize: 12),
                     ),
                   )
-                : ListView.separated(
+                : ListView.builder(
                     itemCount: orders.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemExtent: 30,
                     itemBuilder: (context, index) {
                       final order = orders[index];
                       final color =
                           order.isBuy ? AppTheme.buy : AppTheme.sell;
-                      return ListTile(
-                        dense: true,
-                        title: Text(
-                          '${order.pair} · ${ExnessPairs.label(order.pair)}',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        subtitle: Text(
-                          '${order.sourceCoin} · ${order.exchange} · ${MoneyFormat.price(order.price)}',
-                          style: const TextStyle(color: AppTheme.muted),
-                        ),
-                        trailing: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.end,
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Row(
                           children: [
-                            Text(
-                              MoneyFormat.usd(order.displayUsd),
-                              style: TextStyle(
-                                color: color,
-                                fontWeight: FontWeight.w800,
+                            Expanded(
+                              flex: 3,
+                              child: Text(
+                                order.pair,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                ),
                               ),
                             ),
-                            Text(
-                              order.isBuy ? 'BUY' : 'SELL',
-                              style: TextStyle(
-                                color: color,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
+                            Expanded(
+                              child: Text(
+                                order.isBuy ? 'B' : 'S',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: color,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                MoneyFormat.usd(order.displayUsd),
+                                textAlign: TextAlign.right,
+                                style: TextStyle(
+                                  color: color,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                MoneyFormat.price(order.price),
+                                textAlign: TextAlign.right,
+                                style: const TextStyle(
+                                  color: AppTheme.muted,
+                                  fontSize: 11,
+                                ),
                               ),
                             ),
                           ],
@@ -389,81 +533,9 @@ class _OrderFeed extends StatelessWidget {
   }
 }
 
-class _StatsColumn extends StatelessWidget {
-  const _StatsColumn({required this.controller});
-
-  final ObserverController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    final rows = controller.pairStats;
-    return Card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-            child: Text(
-              'All Exness pairs · ${rows.length}',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-            ),
-          ),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(14, 0, 14, 8),
-            child: Text(
-              'Full Exness list. Live volume pairs rise to the top.',
-              style: TextStyle(color: AppTheme.muted, fontSize: 12),
-            ),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: rows.isEmpty
-                ? const Center(
-                    child: Text(
-                      'Loading volume board…',
-                      style: TextStyle(color: AppTheme.muted),
-                    ),
-                  )
-                : ListView.separated(
-                    itemCount: rows.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (context, index) {
-                      final row = rows[index];
-                      final color = row.direction == OrderSide.buy
-                          ? AppTheme.buy
-                          : row.direction == OrderSide.sell
-                              ? AppTheme.sell
-                              : AppTheme.muted;
-                      final live = row.dayVolumeUsd > 0 || row.totalFlow > 0;
-                      return ListTile(
-                        dense: true,
-                        title: Text(
-                          '${row.pair} · ${ExnessPairs.label(row.pair)}',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: live ? AppTheme.text : AppTheme.muted,
-                          ),
-                        ),
-                        subtitle: Text(
-                          '${ExnessPairs.groupOf(row.pair)} · B ${MoneyFormat.usd(row.buyUsd)} · S ${MoneyFormat.usd(row.sellUsd)} · Day ${MoneyFormat.usd(row.dayVolumeUsd)}',
-                          style: const TextStyle(
-                            color: AppTheme.muted,
-                            fontSize: 12,
-                          ),
-                        ),
-                        trailing: Text(
-                          live ? row.directionLabel : '—',
-                          style: TextStyle(
-                            color: live ? color : AppTheme.muted,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-}
+const _head = TextStyle(
+  color: AppTheme.muted,
+  fontSize: 10,
+  fontWeight: FontWeight.w800,
+  letterSpacing: 0.5,
+);

@@ -278,6 +278,11 @@ class ObserverController extends ChangeNotifier {
     _focusSide = prefs.getString('focusSide') ?? 'Neutral';
     _focusPair = prefs.getString('focusPair') ?? '';
     _focusSince = prefs.getInt('focusSince') ?? 0;
+    if (_focusPair.isNotEmpty && ExnessPairs.of(_focusPair) == null) {
+      _focusSide = 'Neutral';
+      _focusPair = '';
+      _focusSince = 0;
+    }
     notifyListeners();
   }
 

@@ -25,4 +25,12 @@ class MoneyFormat {
     final s = at.second.toString().padLeft(2, '0');
     return '$h:$m:$s';
   }
+
+  static String asOf(DateTime at) {
+    final months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${months[at.month - 1]} ${at.day}, ${clock(at)}';
+  }
 }

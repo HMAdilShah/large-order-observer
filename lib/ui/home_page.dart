@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../data/exness_pairs.dart';
@@ -17,12 +19,16 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   ObserverController get c => widget.controller;
+  Timer? _clock;
 
   @override
   void initState() {
     super.initState();
     c.addListener(_onChange);
     c.loadSettings().then((_) => c.start());
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
   void _onChange() {
@@ -31,6 +37,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    _clock?.cancel();
     c.removeListener(_onChange);
     super.dispose();
   }
@@ -44,6 +51,9 @@ class _HomePageState extends State<HomePage> {
         : direction == 'Sell'
             ? AppTheme.sell
             : AppTheme.muted;
+    final age = c.lastSync == null
+        ? ''
+        : '${DateTime.now().difference(c.lastSync!).inSeconds}s ago';
 
     return Scaffold(
       appBar: AppBar(
@@ -86,8 +96,11 @@ class _HomePageState extends State<HomePage> {
                 _HeroStrip(
                   direction: direction,
                   directionColor: directionColor,
+                  situation: c.situationLine,
                   topPair: top,
-                  lastSync: c.lastSync,
+                  age: age,
+                  coveredPairs: c.coveredPairs,
+                  totalPairs: ExnessPairs.allPairs.length,
                   error: c.error,
                 ),
                 const SizedBox(height: 12),
@@ -105,11 +118,11 @@ class _HomePageState extends State<HomePage> {
                         )
                       : ListView(
                           children: [
-                            SizedBox(height: 280, child: alerts),
+                            SizedBox(height: 320, child: alerts),
                             const SizedBox(height: 12),
                             SizedBox(height: 360, child: feed),
                             const SizedBox(height: 12),
-                            SizedBox(height: 360, child: stats),
+                            SizedBox(height: 420, child: stats),
                           ],
                         ),
                 ),
@@ -126,15 +139,21 @@ class _HeroStrip extends StatelessWidget {
   const _HeroStrip({
     required this.direction,
     required this.directionColor,
+    required this.situation,
     required this.topPair,
-    required this.lastSync,
+    required this.age,
+    required this.coveredPairs,
+    required this.totalPairs,
     required this.error,
   });
 
   final String direction;
   final Color directionColor;
+  final String situation;
   final PairVolumeStat? topPair;
-  final DateTime? lastSync;
+  final String age;
+  final int coveredPairs;
+  final int totalPairs;
   final String? error;
 
   @override
@@ -150,34 +169,56 @@ class _HeroStrip extends StatelessWidget {
         ),
         border: Border.all(color: AppTheme.line),
       ),
-      child: Wrap(
-        spacing: 18,
-        runSpacing: 10,
-        crossAxisAlignment: WrapCrossAlignment.center,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Wrap(
+            spacing: 18,
+            runSpacing: 10,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'Focus $direction',
+                style: TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w800,
+                  color: directionColor,
+                ),
+              ),
+              Text(
+                age.isEmpty ? 'Updating…' : 'Updated $age · every 10s',
+                style: const TextStyle(color: AppTheme.accent, fontSize: 13),
+              ),
+              Text(
+                '$coveredPairs live / $totalPairs Exness pairs',
+                style: const TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
           Text(
-            'Focus $direction',
-            style: TextStyle(
-              fontSize: 28,
-              fontWeight: FontWeight.w800,
-              color: directionColor,
+            situation,
+            style: const TextStyle(
+              color: AppTheme.text,
+              fontSize: 15,
+              height: 1.35,
+              fontWeight: FontWeight.w600,
             ),
           ),
-          if (topPair != null)
+          if (topPair != null) ...[
+            const SizedBox(height: 6),
             Text(
-              'Highest volume · ${topPair!.pair} · ${ExnessPairs.label(topPair!.pair)} · ${MoneyFormat.usd(topPair!.dayVolumeUsd)} day',
-              style: const TextStyle(color: AppTheme.muted, fontSize: 14),
-            ),
-          if (lastSync != null)
-            Text(
-              'Live ${MoneyFormat.clock(lastSync!)}',
+              'Lead pair · ${topPair!.pair} · ${ExnessPairs.label(topPair!.pair)} · ${ExnessPairs.groupOf(topPair!.pair)} · Day ${MoneyFormat.usd(topPair!.dayVolumeUsd)} · B ${MoneyFormat.usd(topPair!.buyUsd)} / S ${MoneyFormat.usd(topPair!.sellUsd)}',
               style: const TextStyle(color: AppTheme.muted, fontSize: 13),
             ),
-          if (error != null)
+          ],
+          if (error != null) ...[
+            const SizedBox(height: 6),
             Text(
               error!,
               style: const TextStyle(color: AppTheme.sell, fontSize: 13),
             ),
+          ],
         ],
       ),
     );
@@ -360,11 +401,18 @@ class _StatsColumn extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(14, 12, 14, 8),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
             child: Text(
-              'Volume & direction',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              'All Exness pairs · ${rows.length}',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(14, 0, 14, 8),
+            child: Text(
+              'Full Exness list. Live volume pairs rise to the top.',
+              style: TextStyle(color: AppTheme.muted, fontSize: 12),
             ),
           ),
           const Divider(height: 1),
@@ -386,23 +434,27 @@ class _StatsColumn extends StatelessWidget {
                           : row.direction == OrderSide.sell
                               ? AppTheme.sell
                               : AppTheme.muted;
+                      final live = row.dayVolumeUsd > 0 || row.totalFlow > 0;
                       return ListTile(
                         dense: true,
                         title: Text(
                           '${row.pair} · ${ExnessPairs.label(row.pair)}',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: live ? AppTheme.text : AppTheme.muted,
+                          ),
                         ),
                         subtitle: Text(
-                          'B ${MoneyFormat.usd(row.buyUsd)} · S ${MoneyFormat.usd(row.sellUsd)} · Day ${MoneyFormat.usd(row.dayVolumeUsd)}',
+                          '${ExnessPairs.groupOf(row.pair)} · B ${MoneyFormat.usd(row.buyUsd)} · S ${MoneyFormat.usd(row.sellUsd)} · Day ${MoneyFormat.usd(row.dayVolumeUsd)}',
                           style: const TextStyle(
                             color: AppTheme.muted,
                             fontSize: 12,
                           ),
                         ),
                         trailing: Text(
-                          row.directionLabel,
+                          live ? row.directionLabel : '—',
                           style: TextStyle(
-                            color: color,
+                            color: live ? color : AppTheme.muted,
                             fontWeight: FontWeight.w800,
                           ),
                         ),

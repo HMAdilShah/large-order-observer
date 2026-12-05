@@ -129,13 +129,27 @@ class HyperliquidClient {
 
   Future<List<LargeOrder>> fetchBookWalls(
     List<MarketCoin> markets, {
-    double minUsd = 100000,
-    int maxMarkets = 18,
+    double minUsd = 75000,
+    int maxMarkets = 48,
   }) async {
-    final top = markets.take(maxMarkets).toList();
+    // Prefer one coin per Exness pair so coverage is wide, then fill by volume.
+    final picked = <MarketCoin>[];
+    final seenPairs = <String>{};
+    for (final market in markets) {
+      if (seenPairs.add(market.pair)) picked.add(market);
+      if (picked.length >= maxMarkets) break;
+    }
+    for (final market in markets) {
+      if (picked.length >= maxMarkets) break;
+      if (picked.any((m) => m.coin == market.coin && m.dex == market.dex)) {
+        continue;
+      }
+      picked.add(market);
+    }
+    final top = picked;
     final chunks = <List<LargeOrder>>[];
-    for (var i = 0; i < top.length; i += 6) {
-      final slice = top.sublist(i, i + 6 > top.length ? top.length : i + 6);
+    for (var i = 0; i < top.length; i += 8) {
+      final slice = top.sublist(i, i + 8 > top.length ? top.length : i + 8);
       final part = await Future.wait(slice.map((market) async {
         try {
           final body = <String, dynamic>{
@@ -271,9 +285,11 @@ class HyperliquidClient {
 
   /// Full autonomous snapshot: volumes + book walls + silent whale book.
   Future<({List<LargeOrder> orders, List<PairVolumeStat> volumes})>
-      fetchAutonomousFeed({double minUsd = 100000}) async {
+      fetchAutonomousFeed({double minUsd = 75000}) async {
     final markets = await discoverExnessMarkets();
-    final volumes = <String, double>{};
+    final volumes = <String, double>{
+      for (final pair in ExnessPairs.allPairs) pair: 0.0,
+    };
     for (final market in markets) {
       volumes[market.pair] = (volumes[market.pair] ?? 0) + market.dayVolumeUsd;
     }
@@ -287,9 +303,13 @@ class HyperliquidClient {
           ),
         )
         .toList()
-      ..sort((a, b) => b.dayVolumeUsd.compareTo(a.dayVolumeUsd));
+      ..sort((a, b) {
+        final live = b.dayVolumeUsd.compareTo(a.dayVolumeUsd);
+        if (live != 0) return live;
+        return a.pair.compareTo(b.pair);
+      });
 
-    final walls = await fetchBookWalls(markets, minUsd: minUsd);
+    final walls = await fetchBookWalls(markets, minUsd: minUsd, maxMarkets: 48);
     final whale = await fetchSilentWhaleOrders(minUsd: minUsd);
     final map = <String, LargeOrder>{};
     for (final order in [...walls, ...whale]) {

@@ -6,7 +6,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/exness_pairs.dart';
 import '../data/hyperliquid_client.dart';
 import '../models/large_order.dart';
+import '../services/money_format.dart';
 import '../services/notification_service.dart';
+
+typedef Moneyish = MoneyFormat;
 
 class FocusAlert {
   const FocusAlert({
@@ -40,12 +43,13 @@ class ObserverController extends ChangeNotifier {
   Timer? _timer;
   bool _primed = false;
 
-  double minUsd = 100000;
+  double minUsd = 75000;
   bool notificationsOn = true;
   bool watching = false;
   bool loading = false;
   String? error;
   DateTime? lastSync;
+  int coveredPairs = 0;
 
   List<LargeOrder> get orders {
     final list = _orders.values.toList()
@@ -54,51 +58,64 @@ class ObserverController extends ChangeNotifier {
   }
 
   List<PairVolumeStat> get pairStats {
-    final flow = <String, PairVolumeStat>{};
-    for (final order in _orders.values) {
-      final prior = flow[order.pair];
-      final buy = (prior?.buyUsd ?? 0) + (order.isBuy ? order.displayUsd : 0);
-      final sell =
-          (prior?.sellUsd ?? 0) + (!order.isBuy ? order.displayUsd : 0);
-      final day = prior?.dayVolumeUsd ??
-          _marketVolumes
-              .where((m) => m.pair == order.pair)
-              .map((m) => m.dayVolumeUsd)
-              .firstOrNull ??
-          0;
-      flow[order.pair] = PairVolumeStat(
-        pair: order.pair,
-        buyUsd: buy,
-        sellUsd: sell,
-        dayVolumeUsd: day,
+    final flow = <String, PairVolumeStat>{
+      for (final pair in ExnessPairs.allPairs)
+        pair: PairVolumeStat(pair: pair, buyUsd: 0, sellUsd: 0, dayVolumeUsd: 0),
+    };
+    for (final market in _marketVolumes) {
+      final prior = flow[market.pair];
+      flow[market.pair] = PairVolumeStat(
+        pair: market.pair,
+        buyUsd: prior?.buyUsd ?? 0,
+        sellUsd: prior?.sellUsd ?? 0,
+        dayVolumeUsd: market.dayVolumeUsd,
       );
     }
-    for (final market in _marketVolumes) {
-      flow.putIfAbsent(
-        market.pair,
-        () => PairVolumeStat(
-          pair: market.pair,
-          buyUsd: 0,
-          sellUsd: 0,
-          dayVolumeUsd: market.dayVolumeUsd,
-        ),
+    for (final order in _orders.values) {
+      final prior = flow[order.pair] ??
+          PairVolumeStat(
+            pair: order.pair,
+            buyUsd: 0,
+            sellUsd: 0,
+            dayVolumeUsd: 0,
+          );
+      flow[order.pair] = PairVolumeStat(
+        pair: order.pair,
+        buyUsd: prior.buyUsd + (order.isBuy ? order.displayUsd : 0),
+        sellUsd: prior.sellUsd + (!order.isBuy ? order.displayUsd : 0),
+        dayVolumeUsd: prior.dayVolumeUsd,
       );
     }
     final list = flow.values.toList()
       ..sort((a, b) {
         final ta = a.dayVolumeUsd + a.totalFlow;
         final tb = b.dayVolumeUsd + b.totalFlow;
-        return tb.compareTo(ta);
+        if (tb != ta) return tb.compareTo(ta);
+        return a.pair.compareTo(b.pair);
       });
     return list;
   }
 
+  List<PairVolumeStat> get activePairStats =>
+      pairStats.where((row) => row.dayVolumeUsd > 0 || row.totalFlow > 0).toList();
+
   List<FocusAlert> get focusAlerts {
-    final rows = pairStats.take(8).toList();
+    final rows = activePairStats.take(12).toList();
+    if (rows.isEmpty) {
+      return ExnessPairs.allPairs.take(12).map((pair) {
+        return FocusAlert(
+          pair: pair,
+          direction: 'Neutral',
+          dayVolumeUsd: 0,
+          flowUsd: 0,
+          reason: 'Waiting for live Exness volume',
+        );
+      }).toList();
+    }
     return rows.map((row) {
       final direction = row.directionLabel;
       final reason = row.totalFlow > 0
-          ? 'Large ${direction.toLowerCase()} walls ${row.totalFlow >= row.dayVolumeUsd ? 'lead the book' : 'with heavy day volume'}'
+          ? 'Large ${direction.toLowerCase()} walls with ${Moneyish.usd(row.dayVolumeUsd)} day volume'
           : 'Highest Exness day volume right now';
       return FocusAlert(
         pair: row.pair,
@@ -110,17 +127,19 @@ class ObserverController extends ChangeNotifier {
     }).toList();
   }
 
-  PairVolumeStat? get topPair => pairStats.isEmpty ? null : pairStats.first;
+  PairVolumeStat? get topPair {
+    final active = activePairStats;
+    return active.isEmpty ? null : active.first;
+  }
 
   String get overallDirection {
     var buy = 0.0;
     var sell = 0.0;
-    for (final row in pairStats) {
+    for (final row in activePairStats) {
       buy += row.buyUsd;
       sell += row.sellUsd;
     }
     if (buy <= 0 && sell <= 0) {
-      // Fall back to top volume pair's book if present.
       final top = topPair;
       if (top == null) return 'Neutral';
       return top.directionLabel;
@@ -130,9 +149,24 @@ class ObserverController extends ChangeNotifier {
     return 'Neutral';
   }
 
+  String get situationLine {
+    final when = lastSync;
+    final stamp = when == null ? '—' : Moneyish.asOf(when);
+    final top = topPair;
+    if (top == null) {
+      return 'As of $stamp, scanning all Exness pairs for large orders.';
+    }
+    final dir = overallDirection;
+    return 'As of $stamp, situation is Focus $dir. '
+        'Highest volume is ${top.pair} (${ExnessPairs.label(top.pair)}) '
+        'at ${Moneyish.usd(top.dayVolumeUsd)} day volume'
+        '${top.totalFlow > 0 ? ', large-order side ${top.directionLabel}' : ''}. '
+        'Covering $coveredPairs live Exness markets.';
+  }
+
   Future<void> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
-    minUsd = prefs.getDouble('minUsd') ?? 100000;
+    minUsd = prefs.getDouble('minUsd') ?? 75000;
     notificationsOn = prefs.getBool('notificationsOn') ?? true;
     notifyListeners();
   }
@@ -158,7 +192,7 @@ class ObserverController extends ChangeNotifier {
     notifyListeners();
     await refresh();
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 25), (_) => refresh());
+    _timer = Timer.periodic(const Duration(seconds: 10), (_) => refresh());
   }
 
   void stop() {
@@ -190,6 +224,7 @@ class ObserverController extends ChangeNotifier {
         }
       }
       _orders.removeWhere((id, _) => !live.contains(id));
+      coveredPairs = activePairStats.length;
       _primed = true;
       lastSync = DateTime.now();
     } catch (err) {

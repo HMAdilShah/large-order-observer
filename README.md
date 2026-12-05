@@ -1,37 +1,25 @@
 # Exness Large Order Observer
 
-Flutter web desk for watching large orders on pairs that map to Exness, with browser notifications and pair volume / direction stats.
+Flutter web desk that auto-watches large orders on Exness-mapped pairs. No wallet entry. It ranks which pairs have the highest volume and which direction to focus.
 
-The Chrome extension under `extension/` still watches Coinglass pages. This Flutter app is the web desk for Exness-focused Hyperliquid letter markets (`@gold`, `@silver`, BTC, indices, FX, and listed stocks).
+## Live link
 
-## Run
+https://hmadilshah.github.io/large-order-observer/
+
+## What it shows
+
+- Live large orders from Exness-mapped Hyperliquid books
+- Focus alerts: which pairs to watch, buy/sell direction, day volume
+- Volume board ranked by flow and day volume
+- Browser notifications for new large walls (optional toggle)
+
+## Local run
 
 ```bash
 flutter pub get
 flutter run -d chrome
 ```
 
-Release build:
-
-```bash
-flutter build web --release
-```
-
-Output is in `build/web/`.
-
-## What it shows
-
-- Live large orders from a Hyperliquid wallet, filtered to Exness symbols
-- Browser notifications for new orders above your minimum size
-- Ranked pair board: buy vs sell flow, day volume, and direction
-- Overall follow bias from total buy vs sell flow
-
-## Settings
-
-- Wallet address (default whale book used by the extension)
-- Minimum USD size
-- Notifications on / off
-
 ## Chrome extension
 
-Load `extension/` as an unpacked MV3 extension for Coinglass XAU / XAG / BTC spoken alerts and fill popups. The Flutter desk page includes `meta name="large-order-observer" content="desk"` so the extension desk bridge can attach later.
+`extension/` still watches Coinglass XAU / XAG / BTC. The Flutter page is marked as the desk for a later bridge.

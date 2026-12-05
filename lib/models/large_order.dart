@@ -95,16 +95,21 @@ class PairVolumeStat {
     required this.buyUsd,
     required this.sellUsd,
     required this.dayVolumeUsd,
+    this.heldSide,
   });
 
   final String pair;
   final double buyUsd;
   final double sellUsd;
   final double dayVolumeUsd;
+  final String? heldSide;
 
   double get totalFlow => buyUsd + sellUsd;
 
   OrderSide? get direction {
+    final held = heldSide;
+    if (held == 'Buy') return OrderSide.buy;
+    if (held == 'Sell') return OrderSide.sell;
     if (buyUsd <= 0 && sellUsd <= 0) return null;
     if (buyUsd > sellUsd) return OrderSide.buy;
     if (sellUsd > buyUsd) return OrderSide.sell;
@@ -112,6 +117,9 @@ class PairVolumeStat {
   }
 
   String get directionLabel {
+    if (heldSide == 'Buy' || heldSide == 'Sell' || heldSide == 'Neutral') {
+      return heldSide!;
+    }
     final d = direction;
     if (d == OrderSide.buy) return 'Buy';
     if (d == OrderSide.sell) return 'Sell';

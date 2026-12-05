@@ -18,27 +18,62 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="Observe large orders on Exness pairs with volume and direction stats.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="Watch big buy and big sell orders on Exness pairs with a steady today direction.">
+  <meta name="theme-color" content="#0E141C">
   <meta name="large-order-observer" content="desk">
 
-  <!-- iOS meta tags & icons -->
+  <!-- iOS / installable web app -->
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="Exness Large Orders">
-  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Large Orders">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 
-  <!-- Favicon -->
-  <link rel="icon" type="image/png" href="favicon.png"/>
+  <!-- Favicon / Android icons -->
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon.png"/>
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/Icon-192.png"/>
+  <link rel="icon" type="image/png" sizes="512x512" href="icons/Icon-512.png"/>
 
   <title>Exness Large Order Observer</title>
   <link rel="manifest" href="manifest.json">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    window.looDeferredPrompt = null;
+    window.looInstallReady = false;
+    window.looIsStandalone = function () {
+      return window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: minimal-ui)').matches ||
+        window.navigator.standalone === true;
+    };
+    window.addEventListener('beforeinstallprompt', function (event) {
+      event.preventDefault();
+      window.looDeferredPrompt = event;
+      window.looInstallReady = true;
+      window.dispatchEvent(new Event('loo-install-ready'));
+    });
+    window.addEventListener('appinstalled', function () {
+      window.looDeferredPrompt = null;
+      window.looInstallReady = false;
+      window.dispatchEvent(new Event('loo-install-done'));
+    });
+    window.looInstallApp = async function () {
+      var promptEvent = window.looDeferredPrompt;
+      if (!promptEvent) return false;
+      promptEvent.prompt();
+      var choice = await promptEvent.userChoice;
+      window.looDeferredPrompt = null;
+      window.looInstallReady = false;
+      window.dispatchEvent(new Event('loo-install-done'));
+      return choice.outcome === 'accepted';
+    };
+  </script>
 </head>
 <body>
   <!--
-    You can customize the "flutter_bootstrap.js" script.
+    You can customize the flutter_bootstrap.js script.
     This is useful to provide a custom configuration to the Flutter loader
     or to give the user feedback during the initialization process.
 

@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Large Order Observer</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      width: 360px;
+      background: #0d1117;
+      color: #f4f6f9;
+      font: 13px/1.4 "Segoe UI", sans-serif;
+    }
+    main { padding: 14px 14px 16px; }
+    h1 { margin: 0 0 4px; font-size: 16px; }
+    p { margin: 0; color: #b7bfcc; }
+    .status {
+      margin: 12px 0;
+      padding: 8px 10px;
+      border: 1px solid #2a3140;
+      border-radius: 8px;
+      background: #141922;
+    }
+    .status { white-space: pre-line; }
+    #pairs { margin: 10px 0 0; }
+    label.row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      align-items: center;
+      padding: 7px 0;
+      border-top: 1px solid #2a3140;
+    }
+    label.row span { color: #f4f6f9; }
+    input[type="text"] {
+      width: 120px;
+      background: #0d1117;
+      color: #f4f6f9;
+      border: 1px solid #2a3140;
+      border-radius: 6px;
+      padding: 4px 6px;
+    }
+    label.wallet-field { display: block; padding: 8px 0; border-top: 1px solid #2a3140; }
+    label.wallet-field span { display: block; margin-bottom: 4px; }
+    label.wallet-field input { width: 100%; box-sizing: border-box; font-size: 12px; }
+    .size { padding-top: 8px; border-top: 1px solid #2a3140; }
+    .size span { display: block; margin: 6px 0; }
+    .presets { display: flex; flex-wrap: wrap; gap: 6px; }
+    .presets button, button.action, button.quiet {
+      margin-top: 0;
+    }
+    .presets button {
+      width: auto;
+      background: #141922;
+      color: #f4f6f9;
+      border: 1px solid #2a3140;
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .presets button.on { background: #1f8a4c; border-color: #1f8a4c; }
+    button.action, button.quiet {
+      width: 100%;
+      margin-top: 10px;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.action { background: #1f8a4c; color: white; border: 0; }
+    button.quiet { background: transparent; color: #b7bfcc; border: 1px solid #2a3140; }
+    button.mode {
+      background: #f5c451;
+      color: #141922;
+      font-size: 15px;
+      font-weight: 800;
+      white-space: normal;
+    }
+    button.power { background: #2a3140; color: #f4f6f9; border: 1px solid #ff5d73; }
+    button.power.off { background: #c4384f; color: white; border-color: #c4384f; }
+    .mode-note { margin: 8px 0 0; }
+    ul { list-style: none; margin: 10px 0 0; padding: 0; }
+    li { padding: 6px 0; border-top: 1px solid #2a3140; color: #b7bfcc; }
+    li b { color: #f4f6f9; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Large order observer</h1>
+    <button id="log" class="action" type="button">Open the spoken log</button>
+    <button id="power" class="action power" type="button">Turn the extension off</button>
+    <p class="mode-note">Stops every watch, sound, log update, and the fill popup. The Coinglass page is left alone.</p>
+    <input id="enabled" type="checkbox" hidden checked>
+    <button id="popup-only" class="action mode" type="button">Only announce in the fill popup</button>
+    <p class="mode-note">This turns speech, sounds, the log, and the other watches off. A fill at or above your minimum still pops up.</p>
+    <input id="popupOnly" type="checkbox" hidden>
+    <button id="popup-power" class="action power" type="button">Turn the fill popup off</button>
+    <p class="mode-note">Stops the fill popup only. Speech, sounds, and the log stay on.</p>
+    <input id="millionPopup" type="checkbox" hidden checked>
+    <div class="size">
+      <span>Popup minimum filled size</span>
+      <div class="presets" data-for="popupMinUsd"></div>
+      <label class="row"><span>Custom USD</span><input id="popupMinUsd" type="text" inputmode="decimal" placeholder="Any"></label>
+    </div>
+    <p>Each Coinglass large-order page is watched on its own. XAU, XAG, and BTC can all stay open in the background.</p>
+    <div class="presets" id="pairs"></div>
+    <div class="status" id="status">Waiting for a Coinglass page.</div>
+    <label class="wallet-field"><span>His Hyperliquid wallet</span><input id="wallet" type="text" spellcheck="false" autocomplete="off" placeholder="0x… or the Coinglass link"></label>
+    <label class="row"><span>Speak announcements</span><input id="speech" type="checkbox"></label>
+    <label class="row"><span>Speak filled orders</span><input id="speakFilled" type="checkbox"></label>
+    <label class="row"><span>Show notifications</span><input id="notifications" type="checkbox"></label>
+    <label class="row"><span>Play a sound</span><input id="sound" type="checkbox"></label>
+    <label class="row"><span>Announce filled orders</span><input id="announceFilled" type="checkbox"></label>
+    <label class="row"><span>Announce cancelled orders</span><input id="announceCancelled" type="checkbox"></label>
+    <label class="row"><span>Announce partial fills</span><input id="announcePartial" type="checkbox"></label>
+    <div class="size">
+      <span>Minimum initial size</span>
+      <div class="presets" data-for="minUsd"></div>
+      <label class="row"><span>Custom USD</span><input id="minUsd" type="text" inputmode="decimal" placeholder="Any"></label>
+    </div>
+    <div class="size">
+      <span>Minimum filled size</span>
+      <div class="presets" data-for="minFilledUsd"></div>
+      <label class="row"><span>Custom USD</span><input id="minFilledUsd" type="text" inputmode="decimal" placeholder="Any"></label>
+    </div>
+    <div class="size">
+      <span>Direction from large orders over $300k</span>
+      <div class="presets" id="hour-presets"></div>
+      <label class="row"><span>Hour limit</span><input id="biasHours" type="text" inputmode="decimal" placeholder="1"></label>
+    </div>
+    <button id="test" class="action" type="button">Play a test announcement</button>
+    <button id="reset" class="quiet" type="button">Reset baseline</button>
+    <p style="margin-top:10px">Open gold, silver, and bitcoin above. Each page learns for 15 seconds, then a new fill or cancel on that pair is spoken, even when the tab is in the background. The same size settings apply to every pair.</p>
+    <ul id="recent"></ul>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

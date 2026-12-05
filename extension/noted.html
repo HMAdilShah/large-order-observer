@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Large fill</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      background: #0d1117;
+      color: #f4f6f9;
+      font: 16px/1.35 "Segoe UI", sans-serif;
+    }
+    main { padding: 18px 18px 16px; }
+    .pair { margin: 0; font-size: 15px; color: #f5c451; font-weight: 800; }
+    .amount { margin: 8px 0 0; font-size: 28px; font-weight: 800; }
+    .amount.bid { color: #3ddc84; }
+    .amount.ask { color: #ff5d73; }
+    .time { margin: 10px 0 0; font-size: 18px; font-weight: 800; }
+    .meta { margin: 6px 0 0; color: #b7bfcc; font-size: 14px; }
+    button {
+      width: 100%;
+      margin-top: 16px;
+      border: 0;
+      border-radius: 8px;
+      background: #f5c451;
+      color: #141922;
+      font-size: 16px;
+      font-weight: 800;
+      padding: 10px 12px;
+      cursor: pointer;
+    }
+    .more { margin: 8px 0 0; color: #8b95a5; font-size: 13px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="pair" id="pair"></p>
+    <p class="amount" id="amount"></p>
+    <p class="time" id="time"></p>
+    <p class="meta" id="meta"></p>
+    <button id="ok" type="button">Okay noted</button>
+    <p class="more" id="more"></p>
+  </main>
+  <script src="noted.js"></script>
+</body>
+</html>

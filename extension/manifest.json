@@ -1,0 +1,95 @@
+{
+  "manifest_version": 3,
+  "name": "Large Order Observer",
+  "version": "2.0.6",
+  "description": "Announces Coinglass large-order fills and, if you turn it on, cancellations. Works while that tab is in the background.",
+  "permissions": ["storage", "notifications", "offscreen", "alarms", "tts"],
+  "host_permissions": [
+    "https://www.coinglass.com/large-orderbook-statistics/*",
+    "https://www.coinglass.com/*/large-orderbook-statistics/*",
+    "https://coinglass.com/large-orderbook-statistics/*",
+    "https://coinglass.com/*/large-orderbook-statistics/*",
+    "https://www.coinglass.com/hyperliquid/*",
+    "https://coinglass.com/hyperliquid/*",
+    "https://api.hyperliquid.xyz/*"
+  ],
+  "action": {
+    "default_title": "Large Order Observer",
+    "default_popup": "popup.html",
+    "default_icon": "icon128.png"
+  },
+  "options_ui": {
+    "page": "popup.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "128": "icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.coinglass.com/large-orderbook-statistics/*",
+        "https://www.coinglass.com/*/large-orderbook-statistics/*",
+        "https://coinglass.com/large-orderbook-statistics/*",
+        "https://coinglass.com/*/large-orderbook-statistics/*"
+      ],
+      "js": ["observer.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://www.coinglass.com/large-orderbook-statistics/*",
+        "https://www.coinglass.com/*/large-orderbook-statistics/*",
+        "https://coinglass.com/large-orderbook-statistics/*",
+        "https://coinglass.com/*/large-orderbook-statistics/*"
+      ],
+      "js": ["relay.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://www.coinglass.com/hyperliquid/*",
+        "https://coinglass.com/hyperliquid/*"
+      ],
+      "js": ["whale.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://www.coinglass.com/hyperliquid/*",
+        "https://coinglass.com/hyperliquid/*"
+      ],
+      "js": ["relay.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "http://127.0.0.1/*",
+        "http://localhost/*",
+        "https://large-order-observer.apps.grok.bot/*"
+      ],
+      "js": ["desk-bridge.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ]
+  ,
+  "web_accessible_resources": [
+    {
+      "resources": ["hold.js"],
+      "matches": [
+        "https://www.coinglass.com/*",
+        "https://coinglass.com/*"
+      ]
+    }
+  ]
+}

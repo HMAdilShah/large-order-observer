@@ -48,8 +48,12 @@ class ObserverController extends ChangeNotifier {
   List<PairVolumeStat> _marketVolumes = [];
   List<String> _heldRank = [];
   int _heldRankSince = 0;
+  List<String> _heldOrderRank = [];
+  int _heldOrderRankSince = 0;
+  String _viewFingerprint = '';
   Timer? _timer;
   bool _primed = false;
+  bool _refreshing = false;
 
   double minUsd = 50000;
   bool notificationsOn = true;
@@ -73,9 +77,22 @@ class ObserverController extends ChangeNotifier {
   int get holdMinutes => (_holdMs / 60000).round();
 
   List<LargeOrder> get orders {
-    final list = _orders.values.toList()
+    final byId = {for (final order in _orders.values) order.id: order};
+    final fresh = _orders.values.toList()
       ..sort((a, b) => b.displayUsd.compareTo(a.displayUsd));
-    return list;
+    if (_heldOrderRank.isEmpty) return fresh;
+    final out = <LargeOrder>[];
+    final seen = <String>{};
+    for (final id in _heldOrderRank) {
+      final order = byId[id];
+      if (order == null) continue;
+      out.add(order);
+      seen.add(id);
+    }
+    for (final order in fresh) {
+      if (seen.add(order.id)) out.add(order);
+    }
+    return out;
   }
 
   List<PairVolumeStat> get pairStats {
@@ -379,9 +396,10 @@ class ObserverController extends ChangeNotifier {
     watching = true;
     if (notificationsOn) await _notifications.requestPermission();
     notifyListeners();
-    await refresh();
+    await refresh(force: true);
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 8), (_) => refresh());
+    // Quiet background poll — UI only repaints when displayed values change.
+    _timer = Timer.periodic(const Duration(seconds: 15), (_) => refresh());
   }
 
   void stop() {
@@ -391,11 +409,15 @@ class ObserverController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> refresh() async {
-    if (loading) return;
-    loading = true;
-    error = null;
-    notifyListeners();
+  Future<void> refresh({bool force = false}) async {
+    if (_refreshing) return;
+    _refreshing = true;
+    final showSpinner = force || !_primed;
+    if (showSpinner) {
+      loading = true;
+      error = null;
+      notifyListeners();
+    }
     try {
       final snap = await _client.fetchAutonomousFeed(minUsd: minUsd);
       _marketVolumes = snap.volumes;
@@ -426,16 +448,79 @@ class ObserverController extends ChangeNotifier {
           .toList();
       coveredPairs = active.length;
       _updateHeldRank(active);
+      _updateHeldOrderRank();
       _updateFocusLatch(active);
       await _persistFocus();
       _primed = true;
       lastSync = DateTime.now();
+      error = null;
+
+      final fingerprint = _buildViewFingerprint();
+      final changed = force || fingerprint != _viewFingerprint;
+      if (changed) _viewFingerprint = fingerprint;
+      if (changed || showSpinner) {
+        loading = false;
+        notifyListeners();
+      }
     } catch (err) {
       error = 'Could not refresh market feed';
-    } finally {
       loading = false;
       notifyListeners();
+    } finally {
+      _refreshing = false;
+      loading = false;
     }
+  }
+
+  void _updateHeldOrderRank() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final fresh = _orders.values.toList()
+      ..sort((a, b) => b.displayUsd.compareTo(a.displayUsd));
+    final next = fresh.take(24).map((order) => order.id).toList();
+    if (_heldOrderRank.isEmpty) {
+      _heldOrderRank = next;
+      _heldOrderRankSince = now;
+      return;
+    }
+    if (now - _heldOrderRankSince < _holdMs) {
+      _heldOrderRank =
+          _heldOrderRank.where((id) => _orders.containsKey(id)).toList();
+      for (final id in next) {
+        if (_heldOrderRank.length >= 24) break;
+        if (!_heldOrderRank.contains(id)) _heldOrderRank.add(id);
+      }
+      return;
+    }
+    final oldTop = _heldOrderRank.take(5).join('|');
+    final newTop = next.take(5).join('|');
+    if (oldTop != newTop) {
+      _heldOrderRank = next;
+      _heldOrderRankSince = now;
+    }
+  }
+
+  String _buildViewFingerprint() {
+    final buf = StringBuffer()
+      ..write('$_focusSide|$_focusPair|')
+      ..write('${_heldRank.join(",")}|')
+      ..write('$coveredPairs|')
+      ..write('${Moneyish.usd(_focusBuy)}|${Moneyish.usd(_focusSell)}|');
+    for (final pair in _heldRank) {
+      final side = _pairSideHold[pair] ?? '';
+      buf.write('$pair:$side,');
+    }
+    for (final row in pairStats.take(40)) {
+      final side = row.heldSide ?? row.directionLabel;
+      buf.write(
+        '${row.pair}:$side:${Moneyish.usd(row.buyUsd)}:${Moneyish.usd(row.sellUsd)}:${Moneyish.usd(row.dayVolumeUsd)};',
+      );
+    }
+    for (final order in orders.take(24)) {
+      buf.write(
+        '${order.id}:${order.pair}:${order.side}:${Moneyish.usd(order.displayUsd)}:${Moneyish.price(order.price)};',
+      );
+    }
+    return buf.toString();
   }
 
   List<PairVolumeStat> _rawPairStats() {

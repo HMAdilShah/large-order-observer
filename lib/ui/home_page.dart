@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../data/exness_pairs.dart';
@@ -19,16 +17,14 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   ObserverController get c => widget.controller;
-  Timer? _clock;
+  final _pairScroll = ScrollController();
+  final _orderScroll = ScrollController();
 
   @override
   void initState() {
     super.initState();
     c.addListener(_onChange);
     c.loadSettings().then((_) => c.start());
-    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
   }
 
   void _onChange() {
@@ -37,7 +33,8 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
-    _clock?.cancel();
+    _pairScroll.dispose();
+    _orderScroll.dispose();
     c.removeListener(_onChange);
     super.dispose();
   }
@@ -53,9 +50,6 @@ class _HomePageState extends State<HomePage> {
     final direction = c.overallDirection;
     final directionColor = _dirColor(direction);
     final top = c.topPair;
-    final ageSec = c.lastSync == null
-        ? null
-        : DateTime.now().difference(c.lastSync!).inSeconds;
     final asOf = c.lastSync == null ? '—' : MoneyFormat.asOf(c.lastSync!);
     final held = c.focusSince == null ? null : MoneyFormat.clock(c.focusSince!);
     final alerts = c.focusAlerts;
@@ -74,7 +68,6 @@ class _HomePageState extends State<HomePage> {
                 direction: direction,
                 directionColor: directionColor,
                 asOf: asOf,
-                ageSec: ageSec,
                 heldSince: held,
                 holdMinutes: c.holdMinutes,
                 top: top,
@@ -84,7 +77,7 @@ class _HomePageState extends State<HomePage> {
                 error: c.error,
                 notificationsOn: c.notificationsOn,
                 onToggleNotify: (v) => c.saveSettings(notify: v),
-                onRefresh: c.loading ? null : c.refresh,
+                onRefresh: c.loading ? null : () => c.refresh(force: true),
                 narrow: narrow,
               ),
               const SizedBox(height: 8),
@@ -98,8 +91,14 @@ class _HomePageState extends State<HomePage> {
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final wide = constraints.maxWidth >= 920;
-                    final board = _PairBoard(rows: rows);
-                    final bigOrders = _BigOrderStrip(orders: orders);
+                    final board = _PairBoard(
+                      rows: rows,
+                      scrollController: _pairScroll,
+                    );
+                    final bigOrders = _BigOrderStrip(
+                      orders: orders,
+                      scrollController: _orderScroll,
+                    );
                     if (!wide) {
                       return Column(
                         children: [
@@ -132,7 +131,6 @@ class _DecisionBar extends StatelessWidget {
     required this.direction,
     required this.directionColor,
     required this.asOf,
-    required this.ageSec,
     required this.heldSince,
     required this.holdMinutes,
     required this.top,
@@ -149,7 +147,6 @@ class _DecisionBar extends StatelessWidget {
   final String direction;
   final Color directionColor;
   final String asOf;
-  final int? ageSec;
   final String? heldSince;
   final int holdMinutes;
   final PairVolumeStat? top;
@@ -186,7 +183,7 @@ class _DecisionBar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'As of $asOf · ${ageSec == null ? 'warming' : '${ageSec}s ago'}'
+          'As of $asOf · screen stays still until numbers change'
           '${heldSince == null ? '' : ' · held since $heldSince'}',
           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
         ),
@@ -407,9 +404,10 @@ class _FocusCard extends StatelessWidget {
 }
 
 class _PairBoard extends StatelessWidget {
-  const _PairBoard({required this.rows});
+  const _PairBoard({required this.rows, required this.scrollController});
 
   final List<PairVolumeStat> rows;
+  final ScrollController scrollController;
 
   @override
   Widget build(BuildContext context) {
@@ -456,6 +454,7 @@ class _PairBoard extends StatelessWidget {
           const Divider(height: 1, color: AppTheme.line),
           Expanded(
             child: ListView.builder(
+              controller: scrollController,
               itemCount: rows.length,
               itemExtent: 28,
               itemBuilder: (context, index) {
@@ -558,9 +557,13 @@ class _PairBoard extends StatelessWidget {
 }
 
 class _BigOrderStrip extends StatelessWidget {
-  const _BigOrderStrip({required this.orders});
+  const _BigOrderStrip({
+    required this.orders,
+    required this.scrollController,
+  });
 
   final List<LargeOrder> orders;
+  final ScrollController scrollController;
 
   @override
   Widget build(BuildContext context) {
@@ -601,6 +604,7 @@ class _BigOrderStrip extends StatelessWidget {
                     ),
                   )
                 : ListView.builder(
+                    controller: scrollController,
                     itemCount: orders.length,
                     itemExtent: 32,
                     itemBuilder: (context, index) {

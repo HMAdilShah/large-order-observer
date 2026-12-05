@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../data/exness_pairs.dart';
 import '../models/large_order.dart';
+import '../services/install_app_service.dart';
 import '../services/money_format.dart';
 import '../state/observer_controller.dart';
 import '../theme/app_theme.dart';
@@ -19,10 +20,12 @@ class _HomePageState extends State<HomePage> {
   ObserverController get c => widget.controller;
   final _pairScroll = ScrollController();
   final _orderScroll = ScrollController();
+  late final InstallAppService _install;
 
   @override
   void initState() {
     super.initState();
+    _install = InstallAppService()..addListener(_onChange);
     c.addListener(_onChange);
     c.loadSettings().then((_) => c.start());
   }
@@ -31,10 +34,30 @@ class _HomePageState extends State<HomePage> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _onInstallApp() async {
+    final result = await _install.install();
+    if (!mounted) return;
+    final message = switch (result) {
+      InstallAppResult.accepted => 'Installed as a web app.',
+      InstallAppResult.alreadyInstalled => 'Already running as a web app.',
+      InstallAppResult.dismissed => 'Install canceled.',
+      InstallAppResult.manualNeeded =>
+        'Use your browser menu: Install app / Add to Home Screen / Add to Dock.',
+      InstallAppResult.unsupported => 'Install is available in Chrome, Edge, or Safari.',
+    };
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 4),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _pairScroll.dispose();
     _orderScroll.dispose();
+    _install.removeListener(_onChange);
     c.removeListener(_onChange);
     super.dispose();
   }
@@ -78,6 +101,9 @@ class _HomePageState extends State<HomePage> {
                 notificationsOn: c.notificationsOn,
                 onToggleNotify: (v) => c.saveSettings(notify: v),
                 onRefresh: c.loading ? null : () => c.refresh(force: true),
+                showInstall: _install.showInstallAction,
+                installBusy: _install.busy,
+                onInstall: _onInstallApp,
                 narrow: narrow,
               ),
               const SizedBox(height: 8),
@@ -141,6 +167,9 @@ class _DecisionBar extends StatelessWidget {
     required this.notificationsOn,
     required this.onToggleNotify,
     required this.onRefresh,
+    required this.showInstall,
+    required this.installBusy,
+    required this.onInstall,
     required this.narrow,
   });
 
@@ -157,6 +186,9 @@ class _DecisionBar extends StatelessWidget {
   final bool notificationsOn;
   final ValueChanged<bool> onToggleNotify;
   final VoidCallback? onRefresh;
+  final bool showInstall;
+  final bool installBusy;
+  final VoidCallback onInstall;
   final bool narrow;
 
   @override
@@ -212,6 +244,29 @@ class _DecisionBar extends StatelessWidget {
     final actions = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (showInstall) ...[
+          TextButton.icon(
+            onPressed: installBusy ? null : onInstall,
+            icon: installBusy
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.install_desktop, size: 16),
+            label: Text(narrow ? 'App' : 'Install app'),
+            style: TextButton.styleFrom(
+              foregroundColor: AppTheme.accent,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              visualDensity: VisualDensity.compact,
+              textStyle: const TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
         const Text('Alerts', style: TextStyle(fontSize: 11, color: AppTheme.muted)),
         Switch(
           value: notificationsOn,

@@ -1,0 +1,304 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../models/large_order.dart';
+import 'exness_pairs.dart';
+
+class MarketCoin {
+  const MarketCoin({
+    required this.coin,
+    required this.pair,
+    required this.dex,
+    required this.dayVolumeUsd,
+    this.markPx = 0,
+  });
+
+  final String coin;
+  final String pair;
+  final String dex;
+  final double dayVolumeUsd;
+  final double markPx;
+}
+
+class HyperliquidClient {
+  HyperliquidClient({http.Client? client}) : _client = client ?? http.Client();
+
+  static const _endpoint = 'https://api.hyperliquid.xyz/info';
+  static const silentWallet = '0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00';
+  static const _dexes = [
+    '',
+    'xyz',
+    'flx',
+    'vntl',
+    'hyna',
+    'km',
+    'cash',
+    'mkts',
+    'para',
+    'io',
+    'abcd',
+  ];
+
+  final http.Client _client;
+
+  Future<dynamic> _post(Map<String, dynamic> body) async {
+    final res = await _client.post(
+      Uri.parse(_endpoint),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(body),
+    );
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('Hyperliquid HTTP ${res.statusCode}');
+    }
+    return jsonDecode(res.body);
+  }
+
+  static bool isLetterMarket(String coin) {
+    final name = coin.trim();
+    if (!name.startsWith('@')) return true;
+    final rest = name.substring(1);
+    if (rest.isEmpty) return false;
+    return RegExp(r'[A-Za-z]').hasMatch(rest);
+  }
+
+  Future<List<MarketCoin>> discoverExnessMarkets() async {
+    final found = <String, MarketCoin>{};
+
+    Future<void> loadDex(String dex) async {
+      try {
+        final body = <String, dynamic>{'type': 'metaAndAssetCtxs'};
+        if (dex.isNotEmpty) body['dex'] = dex;
+        final data = await _post(body);
+        if (data is! List || data.length < 2) return;
+        final meta = data[0];
+        final ctxs = data[1];
+        if (meta is! Map || ctxs is! List) return;
+        final universe = meta['universe'];
+        if (universe is! List) return;
+        for (var i = 0; i < universe.length && i < ctxs.length; i++) {
+          final asset = universe[i];
+          final ctx = ctxs[i];
+          if (asset is! Map || ctx is! Map) continue;
+          final name = '${asset['name'] ?? ''}';
+          if (!isLetterMarket(name)) continue;
+          final pair = ExnessPairs.of(name);
+          if (pair == null) continue;
+          final day = double.tryParse('${ctx['dayNtlVlm']}') ?? 0;
+          final mark = double.tryParse('${ctx['markPx']}') ?? 0;
+          final key = '$dex|$name';
+          final prior = found[key];
+          if (prior == null || day > prior.dayVolumeUsd) {
+            found[key] = MarketCoin(
+              coin: name,
+              pair: pair,
+              dex: dex,
+              dayVolumeUsd: day,
+              markPx: mark,
+            );
+          }
+        }
+      } catch (_) {}
+    }
+
+    await Future.wait(_dexes.map(loadDex));
+    final list = found.values.toList()
+      ..sort((a, b) => b.dayVolumeUsd.compareTo(a.dayVolumeUsd));
+    return list;
+  }
+
+  Future<List<PairVolumeStat>> fetchMarketVolumes() async {
+    final markets = await discoverExnessMarkets();
+    final byPair = <String, double>{};
+    for (final market in markets) {
+      byPair[market.pair] = (byPair[market.pair] ?? 0) + market.dayVolumeUsd;
+    }
+    final stats = byPair.entries
+        .map(
+          (e) => PairVolumeStat(
+            pair: e.key,
+            buyUsd: 0,
+            sellUsd: 0,
+            dayVolumeUsd: e.value,
+          ),
+        )
+        .toList()
+      ..sort((a, b) => b.dayVolumeUsd.compareTo(a.dayVolumeUsd));
+    return stats;
+  }
+
+  Future<List<LargeOrder>> fetchBookWalls(
+    List<MarketCoin> markets, {
+    double minUsd = 100000,
+    int maxMarkets = 18,
+  }) async {
+    final top = markets.take(maxMarkets).toList();
+    final chunks = <List<LargeOrder>>[];
+    for (var i = 0; i < top.length; i += 6) {
+      final slice = top.sublist(i, i + 6 > top.length ? top.length : i + 6);
+      final part = await Future.wait(slice.map((market) async {
+        try {
+          final body = <String, dynamic>{
+            'type': 'l2Book',
+            'coin': market.coin,
+          };
+          if (market.dex.isNotEmpty) body['dex'] = market.dex;
+          final data = await _post(body);
+          return _wallsFromBook(data, market, minUsd);
+        } catch (_) {
+          return <LargeOrder>[];
+        }
+      }));
+      chunks.addAll(part);
+    }
+    final map = <String, LargeOrder>{};
+    for (final list in chunks) {
+      for (final order in list) {
+        map[order.id] = order;
+      }
+    }
+    return map.values.toList()..sort((a, b) => b.sizeUsd.compareTo(a.sizeUsd));
+  }
+
+  List<LargeOrder> _wallsFromBook(
+    dynamic data,
+    MarketCoin market,
+    double minUsd,
+  ) {
+    if (data is! Map) return [];
+    final levels = data['levels'];
+    if (levels is! List || levels.length < 2) return [];
+    final now = DateTime.now();
+    final out = <LargeOrder>[];
+
+    void readSide(dynamic sideLevels, OrderSide side) {
+      if (sideLevels is! List) return;
+      for (var i = 0; i < sideLevels.length && i < 12; i++) {
+        final row = sideLevels[i];
+        if (row is! Map) continue;
+        final price = double.tryParse('${row['px']}') ?? 0;
+        final size = double.tryParse('${row['sz']}') ?? 0;
+        final usd = price * size;
+        if (!(usd >= minUsd)) continue;
+        out.add(
+          LargeOrder(
+            id: 'book:${market.dex}:${market.coin}:${side.name}:$price',
+            pair: market.pair,
+            sourceCoin: market.coin,
+            side: side,
+            price: price,
+            sizeUsd: usd,
+            filledUsd: 0,
+            at: now,
+            status: OrderStatus.open,
+            source: 'book',
+            exchange: 'Hyperliquid book',
+          ),
+        );
+      }
+    }
+
+    readSide(levels[0], OrderSide.buy);
+    readSide(levels[1], OrderSide.sell);
+    return out;
+  }
+
+  Future<List<LargeOrder>> fetchSilentWhaleOrders({
+    double minUsd = 100000,
+  }) async {
+    final results = await Future.wait(_dexes.map((dex) async {
+      try {
+        final body = <String, dynamic>{
+          'type': 'frontendOpenOrders',
+          'user': silentWallet,
+        };
+        if (dex.isNotEmpty) body['dex'] = dex;
+        final data = await _post(body);
+        if (data is! List) return <LargeOrder>[];
+        return data
+            .map((row) => _orderFromRow(row, dex, minUsd))
+            .whereType<LargeOrder>()
+            .toList();
+      } catch (_) {
+        return <LargeOrder>[];
+      }
+    }));
+    final map = <String, LargeOrder>{};
+    for (final list in results) {
+      for (final order in list) {
+        map[order.id] = order;
+      }
+    }
+    return map.values.toList();
+  }
+
+  LargeOrder? _orderFromRow(dynamic row, String dex, double minUsd) {
+    if (row is! Map) return null;
+    final coin = '${row['coin'] ?? ''}';
+    if (!isLetterMarket(coin)) return null;
+    final pair = ExnessPairs.of(coin);
+    if (pair == null) return null;
+
+    final price = double.tryParse('${row['limitPx']}') ?? 0;
+    final size = double.tryParse('${row['sz']}') ?? 0;
+    final usd = price * size;
+    if (!(usd >= minUsd)) return null;
+
+    final oid = row['oid'];
+    if (oid == null) return null;
+    final sideRaw = '${row['side']}'.toUpperCase();
+    final side = sideRaw == 'A' || sideRaw == 'ASK' || sideRaw == 'SELL'
+        ? OrderSide.sell
+        : OrderSide.buy;
+    final ts = (row['timestamp'] as num?)?.toInt();
+    return LargeOrder(
+      id: 'whale:${dex.isEmpty ? '' : '$dex:'}$oid',
+      pair: pair,
+      sourceCoin: coin,
+      side: side,
+      price: price,
+      sizeUsd: usd,
+      filledUsd: 0,
+      at: DateTime.fromMillisecondsSinceEpoch(
+        ts == null
+            ? DateTime.now().millisecondsSinceEpoch
+            : (ts < 1e12 ? ts * 1000 : ts),
+      ),
+      status: OrderStatus.open,
+      source: 'whale',
+    );
+  }
+
+  /// Full autonomous snapshot: volumes + book walls + silent whale book.
+  Future<({List<LargeOrder> orders, List<PairVolumeStat> volumes})>
+      fetchAutonomousFeed({double minUsd = 100000}) async {
+    final markets = await discoverExnessMarkets();
+    final volumes = <String, double>{};
+    for (final market in markets) {
+      volumes[market.pair] = (volumes[market.pair] ?? 0) + market.dayVolumeUsd;
+    }
+    final volumeStats = volumes.entries
+        .map(
+          (e) => PairVolumeStat(
+            pair: e.key,
+            buyUsd: 0,
+            sellUsd: 0,
+            dayVolumeUsd: e.value,
+          ),
+        )
+        .toList()
+      ..sort((a, b) => b.dayVolumeUsd.compareTo(a.dayVolumeUsd));
+
+    final walls = await fetchBookWalls(markets, minUsd: minUsd);
+    final whale = await fetchSilentWhaleOrders(minUsd: minUsd);
+    final map = <String, LargeOrder>{};
+    for (final order in [...walls, ...whale]) {
+      map[order.id] = order;
+    }
+    final orders = map.values.toList()
+      ..sort((a, b) => b.displayUsd.compareTo(a.displayUsd));
+    return (orders: orders, volumes: volumeStats);
+  }
+
+  void close() => _client.close();
+}

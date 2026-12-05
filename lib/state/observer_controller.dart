@@ -34,8 +34,9 @@ class ObserverController extends ChangeNotifier {
   })  : _client = client ?? HyperliquidClient(),
         _notifications = notifications ?? NotificationService();
 
-  static const _holdMs = 3 * 60 * 1000;
-  static const _flipMargin = 1.2;
+  /// Keep today's call stable for ~15 minutes unless the other side is clearly stronger.
+  static const _holdMs = 15 * 60 * 1000;
+  static const _flipMargin = 1.35;
 
   final HyperliquidClient _client;
   final NotificationService _notifications;
@@ -45,6 +46,8 @@ class ObserverController extends ChangeNotifier {
   final Map<String, String> _pairSideHold = {};
   final Map<String, int> _pairSideSince = {};
   List<PairVolumeStat> _marketVolumes = [];
+  List<String> _heldRank = [];
+  int _heldRankSince = 0;
   Timer? _timer;
   bool _primed = false;
 
@@ -67,6 +70,7 @@ class ObserverController extends ChangeNotifier {
   String get focusPair => _focusPair;
   DateTime? get focusSince =>
       _focusSince > 0 ? DateTime.fromMillisecondsSinceEpoch(_focusSince) : null;
+  int get holdMinutes => (_holdMs / 60000).round();
 
   List<LargeOrder> get orders {
     final list = _orders.values.toList()
@@ -113,6 +117,13 @@ class ObserverController extends ChangeNotifier {
       );
     }).toList()
       ..sort((a, b) {
+        final ai = _heldRank.indexOf(a.pair);
+        final bi = _heldRank.indexOf(b.pair);
+        if (ai >= 0 || bi >= 0) {
+          if (ai < 0) return 1;
+          if (bi < 0) return -1;
+          if (ai != bi) return ai.compareTo(bi);
+        }
         final ta = a.dayVolumeUsd + a.totalFlow;
         final tb = b.dayVolumeUsd + b.totalFlow;
         if (tb != ta) return tb.compareTo(ta);
@@ -125,14 +136,12 @@ class ObserverController extends ChangeNotifier {
       pairStats.where((row) => row.dayVolumeUsd > 0 || row.totalFlow > 0).toList();
 
   List<FocusAlert> get focusAlerts {
-    final ranked = [...activePairStats]..sort((a, b) {
-      final aScore = a.dayVolumeUsd + a.totalFlow * 1.4;
-      final bScore = b.dayVolumeUsd + b.totalFlow * 1.4;
-      return bScore.compareTo(aScore);
-    });
-    final rows = ranked.take(12).toList();
-    if (rows.isEmpty) {
-      return ExnessPairs.allPairs.take(12).map((pair) {
+    final byPair = {for (final row in pairStats) row.pair: row};
+    final keys = _heldRank.isNotEmpty
+        ? _heldRank
+        : activePairStats.take(8).map((row) => row.pair).toList();
+    if (keys.isEmpty) {
+      return ExnessPairs.allPairs.take(8).map((pair) {
         return FocusAlert(
           pair: pair,
           direction: 'Neutral',
@@ -142,13 +151,14 @@ class ObserverController extends ChangeNotifier {
         );
       }).toList();
     }
-    return rows.map((row) {
+    return keys.map((pair) {
+      final row = byPair[pair];
       return FocusAlert(
-        pair: row.pair,
-        direction: row.heldSide ?? row.directionLabel,
-        dayVolumeUsd: row.dayVolumeUsd,
-        flowUsd: row.totalFlow,
-        reason: 'Large buy/sell orders',
+        pair: pair,
+        direction: row?.heldSide ?? row?.directionLabel ?? 'Neutral',
+        dayVolumeUsd: row?.dayVolumeUsd ?? 0,
+        flowUsd: row?.totalFlow ?? 0,
+        reason: 'Big buy / big sell',
       );
     }).toList();
   }
@@ -171,9 +181,48 @@ class ObserverController extends ChangeNotifier {
     final held =
         focusSince == null ? '' : ' · held since ${Moneyish.clock(focusSince!)}';
     if (_focusPair.isEmpty) return 'As of $stamp · scanning Exness books';
-    return 'As of $stamp · Focus $_focusSide on $_focusPair$held · '
-        'Buy ${Moneyish.usd(_focusBuy)} / Sell ${Moneyish.usd(_focusSell)} · '
-        '$coveredPairs live';
+    return 'As of $stamp · Today Focus $_focusSide on $_focusPair$held · '
+        'Big buy ${Moneyish.usd(_focusBuy)} / Big sell ${Moneyish.usd(_focusSell)} · '
+        'keeps ~$holdMinutes min · $coveredPairs live';
+  }
+
+  void _updateHeldRank(List<PairVolumeStat> active) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final fresh = [...active]..sort((a, b) {
+      final aScore = a.dayVolumeUsd + a.totalFlow * 1.5;
+      final bScore = b.dayVolumeUsd + b.totalFlow * 1.5;
+      return bScore.compareTo(aScore);
+    });
+    final next = fresh.take(8).map((row) => row.pair).toList();
+    if (_heldRank.isEmpty) {
+      _heldRank = next;
+      _heldRankSince = now;
+      return;
+    }
+    // Keep the same ranking order during the hold window.
+    if (now - _heldRankSince < _holdMs) {
+      _heldRank = _heldRank.where((pair) => ExnessPairs.of(pair) != null).toList();
+      for (final pair in next) {
+        if (_heldRank.length >= 8) break;
+        if (!_heldRank.contains(pair)) _heldRank.add(pair);
+      }
+      return;
+    }
+    // After hold, only replace ranking if the new top clearly dominates.
+    final oldTop = _heldRank.take(3).toList();
+    final newTop = next.take(3).toList();
+    if (oldTop.join('|') == newTop.join('|')) return;
+    double scoreOf(String pair) {
+      final row = fresh.where((r) => r.pair == pair).firstOrNull;
+      if (row == null) return 0;
+      return row.dayVolumeUsd + row.totalFlow * 1.5;
+    }
+    final oldScore = oldTop.fold<double>(0, (sum, pair) => sum + scoreOf(pair));
+    final newScore = newTop.fold<double>(0, (sum, pair) => sum + scoreOf(pair));
+    if (newScore > oldScore * _flipMargin || oldScore == 0) {
+      _heldRank = next;
+      _heldRankSince = now;
+    }
   }
 
   void _syncPairHolds(List<PairVolumeStat> rows) {
@@ -225,12 +274,22 @@ class ObserverController extends ChangeNotifier {
     }
     final keys = _orders.keys.toSet();
     final freshKeys = keys.difference(_focusOrderKeys);
-    final lead = ranked.isEmpty ? null : ranked.first;
-    final rawSide = buy > sell
+    final leadPair = _heldRank.isNotEmpty
+        ? _heldRank.first
+        : (ranked.isEmpty ? null : ranked.first.pair);
+    final lead = leadPair == null
+        ? null
+        : ranked.where((row) => row.pair == leadPair).firstOrNull ??
+            (ranked.isEmpty ? null : ranked.first);
+    final rawSide = buy > sell * _flipMargin
         ? 'Buy'
-        : sell > buy
+        : sell > buy * _flipMargin
             ? 'Sell'
-            : 'Neutral';
+            : buy > sell
+                ? 'Buy'
+                : sell > buy
+                    ? 'Sell'
+                    : 'Neutral';
 
     if (_focusSide == 'Neutral' || _focusPair.isEmpty) {
       if (rawSide != 'Neutral' && lead != null) {
@@ -244,12 +303,15 @@ class ObserverController extends ChangeNotifier {
       return;
     }
 
-    if (lead != null && lead.pair != _focusPair) {
+    // Keep the same focus pair through the hold window.
+    if (lead != null &&
+        lead.pair != _focusPair &&
+        now - _focusSince >= _holdMs) {
       final current = ranked.where((r) => r.pair == _focusPair).firstOrNull;
       final currentScore =
-          (current?.dayVolumeUsd ?? 0) + (current?.totalFlow ?? 0);
-      final leadScore = lead.dayVolumeUsd + lead.totalFlow;
-      if (leadScore > currentScore * _flipMargin && now - _focusSince >= _holdMs) {
+          (current?.dayVolumeUsd ?? 0) + (current?.totalFlow ?? 0) * 1.5;
+      final leadScore = lead.dayVolumeUsd + lead.totalFlow * 1.5;
+      if (leadScore > currentScore * _flipMargin) {
         _focusPair = lead.pair;
         _focusSince = now;
       }
@@ -259,9 +321,9 @@ class ObserverController extends ChangeNotifier {
     final oppositeUsd = opposite == 'Buy' ? buy : sell;
     final currentUsd = _focusSide == 'Buy' ? buy : sell;
     final canFlip = freshKeys.isNotEmpty &&
-        oppositeUsd > currentUsd &&
-        oppositeUsd > currentUsd * _flipMargin;
-    if (canFlip && now - _focusSince >= _holdMs) {
+        oppositeUsd > currentUsd * _flipMargin &&
+        now - _focusSince >= _holdMs;
+    if (canFlip) {
       _focusSide = opposite;
       _focusSince = now;
     }
@@ -278,6 +340,9 @@ class ObserverController extends ChangeNotifier {
     _focusSide = prefs.getString('focusSide') ?? 'Neutral';
     _focusPair = prefs.getString('focusPair') ?? '';
     _focusSince = prefs.getInt('focusSince') ?? 0;
+    _heldRank = prefs.getStringList('heldRank') ?? [];
+    _heldRankSince = prefs.getInt('heldRankSince') ?? 0;
+    _heldRank = _heldRank.where((pair) => ExnessPairs.of(pair) != null).toList();
     if (_focusPair.isNotEmpty && ExnessPairs.of(_focusPair) == null) {
       _focusSide = 'Neutral';
       _focusPair = '';
@@ -291,6 +356,8 @@ class ObserverController extends ChangeNotifier {
     await prefs.setString('focusSide', _focusSide);
     await prefs.setString('focusPair', _focusPair);
     await prefs.setInt('focusSince', _focusSince);
+    await prefs.setStringList('heldRank', _heldRank);
+    await prefs.setInt('heldRankSince', _heldRankSince);
   }
 
   Future<void> saveSettings({double? minimumUsd, bool? notify}) async {
@@ -358,6 +425,7 @@ class ObserverController extends ChangeNotifier {
           .where((row) => row.dayVolumeUsd > 0 || row.totalFlow > 0)
           .toList();
       coveredPairs = active.length;
+      _updateHeldRank(active);
       _updateFocusLatch(active);
       await _persistFocus();
       _primed = true;
@@ -433,9 +501,11 @@ class ObserverController extends ChangeNotifier {
       final tb = b.dayVolumeUsd + b.totalFlow;
       return tb.compareTo(ta);
     });
-    _updateFocusLatch(
-      ranked.where((row) => row.dayVolumeUsd > 0 || row.totalFlow > 0).toList(),
-    );
+    final active = ranked
+        .where((row) => row.dayVolumeUsd > 0 || row.totalFlow > 0)
+        .toList();
+    _updateHeldRank(active);
+    _updateFocusLatch(active);
     notifyListeners();
   }
 

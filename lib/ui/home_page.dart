@@ -76,6 +76,7 @@ class _HomePageState extends State<HomePage> {
                 asOf: asOf,
                 ageSec: ageSec,
                 heldSince: held,
+                holdMinutes: c.holdMinutes,
                 top: top,
                 covered: c.coveredPairs,
                 total: ExnessPairs.allPairs.length,
@@ -133,6 +134,7 @@ class _DecisionBar extends StatelessWidget {
     required this.asOf,
     required this.ageSec,
     required this.heldSince,
+    required this.holdMinutes,
     required this.top,
     required this.covered,
     required this.total,
@@ -149,6 +151,7 @@ class _DecisionBar extends StatelessWidget {
   final String asOf;
   final int? ageSec;
   final String? heldSince;
+  final int holdMinutes;
   final PairVolumeStat? top;
   final int covered;
   final int total;
@@ -191,18 +194,18 @@ class _DecisionBar extends StatelessWidget {
         Text(
           top == null
               ? 'Waiting for live books'
-              : 'Trade ${top!.pair} (${ExnessPairs.label(top!.pair)}) · '
+                  : 'Trade ${top!.pair} (${ExnessPairs.label(top!.pair)}) · '
                   '${ExnessPairs.groupOf(top!.pair)} · '
-                  'Day ${MoneyFormat.usd(top!.dayVolumeUsd)} · '
-                  'Large buy ${MoneyFormat.usd(top!.buyUsd)} / '
-                  'Large sell ${MoneyFormat.usd(top!.sellUsd)} · '
+                  'Today ${MoneyFormat.usd(top!.dayVolumeUsd)} · '
+                  'Big buy ${MoneyFormat.usd(top!.buyUsd)} / '
+                  'Big sell ${MoneyFormat.usd(top!.sellUsd)} · '
                   '$covered/$total pairs',
           style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.25),
         ),
         const SizedBox(height: 2),
-        const Text(
-          'Decision holds ~3 minutes. It flips only if the other side becomes clearly stronger.',
-          style: TextStyle(color: AppTheme.accent, fontSize: 11),
+        Text(
+          'Today direction holds ~$holdMinutes min. Flips only if the other side is clearly stronger (~35%+).',
+          style: const TextStyle(color: AppTheme.accent, fontSize: 11),
         ),
         if (error != null)
           Text(error!, style: const TextStyle(color: AppTheme.sell, fontSize: 11)),
@@ -281,6 +284,7 @@ class _FocusStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final shown = alerts.take(narrow ? 4 : 8).toList();
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
@@ -293,94 +297,108 @@ class _FocusStrip extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Top pairs to watch',
+            'Top pairs to watch · ranking stays fixed ~15 min',
             style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
           ),
           const SizedBox(height: 2),
           const Text(
-            'Large buy/sell orders = big resting orders in the book (not day volume).',
+            'Big buy / big sell = money waiting on that side right now.',
             style: TextStyle(color: AppTheme.muted, fontSize: 11),
           ),
           const SizedBox(height: 8),
           LayoutBuilder(
             builder: (context, constraints) {
-              final cols = constraints.maxWidth < 520
-                  ? 2
-                  : constraints.maxWidth < 860
-                      ? 3
+              final cols = constraints.maxWidth < 560
+                  ? 1
+                  : constraints.maxWidth < 900
+                      ? 2
                       : 4;
-              return GridView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: alerts.length.clamp(0, cols * (narrow ? 3 : 2)),
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: cols,
-                  mainAxisExtent: narrow ? 74 : 68,
-                  crossAxisSpacing: 6,
-                  mainAxisSpacing: 6,
-                ),
-                itemBuilder: (context, index) {
-                  final alert = alerts[index];
-                  final color = dirColor(alert.direction);
-                  return Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF101821),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: color.withValues(alpha: 0.55)),
+              final gap = 6.0;
+              final cardWidth = (constraints.maxWidth - gap * (cols - 1)) / cols;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (var index = 0; index < shown.length; index++)
+                    SizedBox(
+                      width: cardWidth,
+                      child: _FocusCard(
+                        index: index,
+                        alert: shown[index],
+                        color: dirColor(shown[index].direction),
+                        compact: narrow && cols > 1,
+                      ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '#${index + 1} ${alert.pair}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ),
-                            Text(
-                              alert.direction.toUpperCase(),
-                              style: TextStyle(
-                                color: color,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          ExnessPairs.label(alert.pair),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: AppTheme.muted,
-                            fontSize: 11,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Day ${MoneyFormat.usd(alert.dayVolumeUsd)} · Big orders ${MoneyFormat.usd(alert.flowUsd)}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: AppTheme.muted,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
+                ],
               );
             },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FocusCard extends StatelessWidget {
+  const _FocusCard({
+    required this.index,
+    required this.alert,
+    required this.color,
+    required this.compact,
+  });
+
+  final int index;
+  final FocusAlert alert;
+  final Color color;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF101821),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.55)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  '#${index + 1}  ${alert.pair}  ·  ${ExnessPairs.label(alert.pair)}',
+                  softWrap: true,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: compact ? 13 : 14,
+                    height: 1.3,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                alert.direction.toUpperCase(),
+                style: TextStyle(
+                  color: color,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Today volume  ${MoneyFormat.usd(alert.dayVolumeUsd)}',
+            softWrap: true,
+            style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.4),
+          ),
+          Text(
+            'Big buy / sell now  ${MoneyFormat.usd(alert.flowUsd)}',
+            softWrap: true,
+            style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.4),
           ),
         ],
       ),
@@ -408,7 +426,7 @@ class _PairBoard extends StatelessWidget {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                'All Exness pairs · DIR stays until the other side is clearly stronger',
+                'All Exness pairs · direction holds ~15 min (clearer edge only flips)',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
               ),
             ),
@@ -422,15 +440,15 @@ class _PairBoard extends StatelessWidget {
                 Expanded(child: Text('DIR', style: _head, textAlign: TextAlign.center)),
                 Expanded(
                   flex: 2,
-                  child: Text('LARGE BUY', style: _head, textAlign: TextAlign.right),
+                  child: Text('BIG BUY', style: _head, textAlign: TextAlign.right),
                 ),
                 Expanded(
                   flex: 2,
-                  child: Text('LARGE SELL', style: _head, textAlign: TextAlign.right),
+                  child: Text('BIG SELL', style: _head, textAlign: TextAlign.right),
                 ),
                 Expanded(
                   flex: 2,
-                  child: Text('DAY VOL', style: _head, textAlign: TextAlign.right),
+                  child: Text('TODAY VOL', style: _head, textAlign: TextAlign.right),
                 ),
               ],
             ),
@@ -558,7 +576,7 @@ class _BigOrderStrip extends StatelessWidget {
           const Padding(
             padding: EdgeInsets.fromLTRB(10, 8, 10, 2),
             child: Text(
-              'BIG BUY / SELL ORDERS NOW',
+              'BIG BUY / BIG SELL NOW',
               style: TextStyle(
                 fontWeight: FontWeight.w800,
                 fontSize: 12,
@@ -569,7 +587,7 @@ class _BigOrderStrip extends StatelessWidget {
           const Padding(
             padding: EdgeInsets.fromLTRB(10, 0, 10, 6),
             child: Text(
-              'These are large resting orders in the book.',
+              'Money waiting as buy or sell orders right now.',
               style: TextStyle(color: AppTheme.muted, fontSize: 11),
             ),
           ),

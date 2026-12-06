@@ -9,6 +9,7 @@ import '../data/exness_pairs.dart';
 import '../models/large_order.dart';
 import '../services/apex_signal_log.dart';
 import '../services/boot_status.dart';
+import '../services/decision_engine.dart';
 import '../services/install_app_service.dart';
 import '../services/money_format.dart';
 import '../services/pair_memory.dart';
@@ -800,7 +801,9 @@ class _DecisionBar extends StatelessWidget {
         const SizedBox(height: 2),
         Text(
           'Top-3 $topAgree/3 · group $groupAgree · session $sessionQuality/10 · '
-          'TAKE needs 2 confirms · holds ~$holdMinutes min · flip 3x + 10m cool-down',
+          'TAKE needs ${DecisionEngine.entryConfirmsNeeded}+ confirms · '
+          'holds ~$holdMinutes min · flip ${DecisionEngine.flipConfirmsNeeded}x + '
+          '${DecisionEngine.flipCooldownMs ~/ 60000}m cool-down',
           style: const TextStyle(color: AppTheme.accent, fontSize: 11),
         ),
         if (!actionable && reason.isNotEmpty) ...[

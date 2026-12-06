@@ -35,45 +35,55 @@ class MarketDecision {
   final List<String> rankedPairs;
 }
 
-/// Higher-conviction order-flow scoring for steadier, higher-quality follows.
+/// Higher-conviction order-flow scoring — biased to fewer, cleaner TAKEs.
 class DecisionEngine {
   DecisionEngine._();
 
   /// ~20 min latch.
   static const holdMs = 20 * 60 * 1000;
 
-  /// Clear edge: side A at least 50% larger than side B.
-  static const clearMargin = 1.50;
+  /// Clear edge: side A at least 55% larger than side B.
+  static const clearMargin = 1.55;
 
   /// Flips need a still clearer opposite edge.
-  static const flipMargin = 1.70;
+  static const flipMargin = 1.80;
 
   /// Ignore tiny books for direction.
-  static const minBookUsd = 75000.0;
+  static const minBookUsd = 100000.0;
+
+  /// Lead pair must have meaningful today volume.
+  static const minLeadDayVolume = 5e7;
 
   /// Entry needs lead pair conviction at least this high.
-  static const minLeadConviction = 64;
+  static const minLeadConviction = 70;
 
   /// Overall TAKE threshold (grade B+).
-  static const actionableScore = 68;
+  static const actionableScore = 72;
 
   /// Opposite confirms before flip.
   static const flipConfirmsNeeded = 3;
 
   /// Fresh TAKE needs this many consecutive actionable polls.
-  static const entryConfirmsNeeded = 2;
+  static const entryConfirmsNeeded = 3;
 
-  /// Very strong setups can TAKE after one confirm.
-  static const fastEntryScore = 82;
+  /// Very strong setups can TAKE after two confirms.
+  static const fastEntryScore = 88;
+  static const fastEntryConfirms = 2;
 
   /// After a flip, block new opposite flips for this long.
-  static const flipCooldownMs = 10 * 60 * 1000;
+  static const flipCooldownMs = 12 * 60 * 1000;
 
   /// At least this many of top-3 quality pairs must agree with the side.
   static const minTopAgree = 2;
 
   /// Both sides this large with weak dominance = battle/chop.
-  static const battleSideUsd = 250000.0;
+  static const battleSideUsd = 280000.0;
+
+  /// Max share one pair may contribute to book flow before concentration penalty.
+  static const maxPairConcentration = 0.72;
+
+  /// Lead pair opposite wall must stay under this fraction of the own side.
+  static const maxOppWallShare = 0.42;
 
   static String clearSide(
     double buyUsd,
@@ -105,7 +115,7 @@ class DecisionEngine {
   /// True when both sides are large and neither dominates cleanly.
   static bool isBattle(double buyUsd, double sellUsd) {
     if (buyUsd < battleSideUsd || sellUsd < battleSideUsd) return false;
-    return dominanceShare(buyUsd, sellUsd) < 0.62;
+    return dominanceShare(buyUsd, sellUsd) < 0.64;
   }
 
   /// 0–10 session quality from UTC hour (FX liquidity windows).
@@ -139,75 +149,95 @@ class DecisionEngine {
     var score = 0.0;
 
     if (side != 'Neutral') {
-      score += 28;
-      score += ((ratio - 1) * 15).clamp(0, 24);
-      score += ((share - 0.55) * 80).clamp(0, 16);
+      score += 26;
+      score += ((ratio - 1) * 14).clamp(0, 22);
+      score += ((share - 0.58) * 90).clamp(0, 18);
       // Residual opposite wall on the same pair hurts follow quality.
-      if (opp >= 200000) {
-        score -= 10;
-      } else if (opp >= 100000) {
-        score -= 5;
+      if (opp >= ownSide(buyUsd, sellUsd, side) * maxOppWallShare) {
+        score -= 14;
+      } else if (opp >= 150000) {
+        score -= 8;
+      } else if (opp >= 80000) {
+        score -= 4;
       }
     } else {
-      score += (ratio * 4).clamp(0, 10);
-      if (share < 0.58) score -= 10;
-      if (isBattle(buyUsd, sellUsd)) score -= 12;
+      score += (ratio * 3).clamp(0, 8);
+      if (share < 0.58) score -= 12;
+      if (isBattle(buyUsd, sellUsd)) score -= 14;
     }
 
-    if (total >= 750000) {
+    if (total >= 1e6) {
       score += 16;
-    } else if (total >= 300000) {
-      score += 12;
+    } else if (total >= 500000) {
+      score += 13;
+    } else if (total >= 250000) {
+      score += 10;
     } else if (total >= minBookUsd) {
-      score += 9;
-    } else if (total >= 40000) {
-      score += 3;
+      score += 6;
+    } else if (total >= 50000) {
+      score += 2;
     }
 
     if (dayVolumeUsd >= 5e9) {
-      score += 11;
+      score += 12;
     } else if (dayVolumeUsd >= 1e9) {
-      score += 8;
+      score += 9;
     } else if (dayVolumeUsd >= 2e8) {
-      score += 5;
+      score += 6;
+    } else if (dayVolumeUsd >= minLeadDayVolume) {
+      score += 3;
     } else if (dayVolumeUsd > 0) {
-      score += 2;
+      score += 1;
+    } else {
+      score -= 6; // no tape confirmation
     }
 
     if (preferSide == 'Buy' || preferSide == 'Sell') {
       if (side == preferSide) {
-        score += 18;
+        score += 16;
       } else if (side == 'Neutral') {
-        score += 1;
+        score -= 2;
       } else {
-        score -= 24;
+        score -= 26;
       }
     }
 
     // Soft memory from last 1–2 days: reward live lean that matches history.
     if (learnedHours >= 3 &&
         (learnedSide == 'Buy' || learnedSide == 'Sell')) {
-      final boost = learnedHours >= 12 ? 10.0 : learnedHours >= 6 ? 7.0 : 4.0;
+      final boost = learnedHours >= 18
+          ? 12.0
+          : learnedHours >= 10
+              ? 9.0
+              : learnedHours >= 6
+                  ? 6.0
+                  : 3.0;
       if (side == learnedSide) {
         score += boost;
       } else if (side != 'Neutral' && side != learnedSide) {
-        score -= boost * 0.6;
+        score -= boost * 0.85;
       }
     }
 
     return score.round().clamp(0, 100);
   }
 
+  static double ownSide(double buyUsd, double sellUsd, String side) {
+    if (side == 'Buy') return buyUsd;
+    if (side == 'Sell') return sellUsd;
+    return buyUsd > sellUsd ? buyUsd : sellUsd;
+  }
+
   static String gradeFor(int confidence) {
-    if (confidence >= 86) return 'A+';
-    if (confidence >= 78) return 'A';
+    if (confidence >= 88) return 'A+';
+    if (confidence >= 80) return 'A';
     if (confidence >= actionableScore) return 'B';
-    if (confidence >= 52) return 'C';
+    if (confidence >= 55) return 'C';
     return 'WAIT';
   }
 
   static int entryConfirmsFor(int confidence) =>
-      confidence >= fastEntryScore ? 1 : entryConfirmsNeeded;
+      confidence >= fastEntryScore ? fastEntryConfirms : entryConfirmsNeeded;
 
   static bool isActionable(int confidence) => confidence >= actionableScore;
 
@@ -217,6 +247,9 @@ class DecisionEngine {
   static String sideOf(PairVolumeStat row, Map<String, String> held) {
     return held[row.pair] ?? clearSide(row.buyUsd, row.sellUsd);
   }
+
+  static bool _isLiquid(PairVolumeStat row) =>
+      row.totalFlow >= minBookUsd || row.dayVolumeUsd >= minLeadDayVolume;
 
   static List<PairVolumeStat> rankForQuality(
     List<PairVolumeStat> rows, {
@@ -266,13 +299,15 @@ class DecisionEngine {
     final clear = clearSide(buyUsd, sellUsd);
     if (clear == 'Neutral') return 'Neutral';
 
-    if (clear == 'Buy' && sellFlowVotes > buyFlowVotes * 1.05) return 'Neutral';
-    if (clear == 'Sell' && buyFlowVotes > sellFlowVotes * 1.05) return 'Neutral';
+    // Book wall side must not conflict with where pair flow is clustering.
+    if (clear == 'Buy' && sellFlowVotes > buyFlowVotes * 1.08) return 'Neutral';
+    if (clear == 'Sell' && buyFlowVotes > sellFlowVotes * 1.08) return 'Neutral';
 
-    if (clear == 'Buy' && sellPairVotes > buyPairVotes + 1) return 'Neutral';
-    if (clear == 'Sell' && buyPairVotes > sellPairVotes + 1) return 'Neutral';
+    if (clear == 'Buy' && sellPairVotes > buyPairVotes) return 'Neutral';
+    if (clear == 'Sell' && buyPairVotes > sellPairVotes) return 'Neutral';
 
-    if (dominanceShare(buyUsd, sellUsd) < 0.60) return 'Neutral';
+    // Need a cleaner dominance than a thin majority.
+    if (dominanceShare(buyUsd, sellUsd) < 0.62) return 'Neutral';
 
     return clear;
   }
@@ -287,6 +322,7 @@ class DecisionEngine {
     final group = ExnessPairs.groupOf(focusPair);
     var agree = 0;
     for (final row in rows) {
+      if (!_isLiquid(row)) continue;
       if (ExnessPairs.groupOf(row.pair) != group) continue;
       if (sideOf(row, held) == side) agree += 1;
     }
@@ -326,7 +362,10 @@ class DecisionEngine {
     var sellPairVotes = 0;
     var buyFlowVotes = 0.0;
     var sellFlowVotes = 0.0;
+    var liquidPairs = 0;
     for (final row in rows) {
+      if (!_isLiquid(row)) continue;
+      liquidPairs += 1;
       final side = sideOf(row, held);
       if (side == 'Buy') {
         buyPairVotes += 1;
@@ -358,9 +397,11 @@ class DecisionEngine {
       learnedHours: learnedHours,
     );
     final best = quality.where((row) {
+      if (!_isLiquid(row)) return false;
       if (prefer == null) return row.totalFlow > 0;
       return sideOf(row, held) == prefer;
     }).firstOrNull ??
+        quality.where(_isLiquid).firstOrNull ??
         quality.firstOrNull;
 
     final leadSide = best == null ? null : sideOf(best, held);
@@ -376,7 +417,7 @@ class DecisionEngine {
             learnedHours: learnedHours[best.pair] ?? 0,
           );
 
-    final top3 = quality.take(3).toList();
+    final top3 = quality.where(_isLiquid).take(3).toList();
     final topAgree = rawSide == 'Neutral'
         ? 0
         : top3.where((row) => sideOf(row, held) == rawSide).length;
@@ -390,23 +431,42 @@ class DecisionEngine {
             held: held,
           );
 
-    final livePairs = buyPairVotes + sellPairVotes;
+    final directedPairs = buyPairVotes + sellPairVotes;
     final agreePairs =
         rawSide == 'Buy' ? buyPairVotes : rawSide == 'Sell' ? sellPairVotes : 0;
 
+    // Market memory lean across liquid pairs with history.
+    var learnedBuy = 0;
+    var learnedSell = 0;
+    learned.forEach((pair, side) {
+      final hours = learnedHours[pair] ?? 0;
+      if (hours < 4) return;
+      if (side == 'Buy') learnedBuy += 1;
+      if (side == 'Sell') learnedSell += 1;
+    });
+    final marketLearned = learnedBuy >= learnedSell + 2
+        ? 'Buy'
+        : learnedSell >= learnedBuy + 2
+            ? 'Sell'
+            : 'Neutral';
+
     var confidence = 0;
     var reason = 'Edge too thin — wait';
+    var leadOppOk = true;
+    var leadLiquidityOk = true;
+    var consensusOk = false;
+    var concentrationOk = true;
 
     if (battle) {
-      confidence = 28;
+      confidence = 24;
       reason = 'Two-sided battle — skip until one side wins';
     } else if (rawSide == 'Neutral') {
       confidence = pairConviction(
         buyUsd: buyUsd,
         sellUsd: sellUsd,
         dayVolumeUsd: 0,
-      ).clamp(0, 42);
-      reason = dominanceShare(buyUsd, sellUsd) < 0.60
+      ).clamp(0, 40);
+      reason = dominanceShare(buyUsd, sellUsd) < 0.62
           ? 'Book is mixed — skip chop'
           : 'No clear big-buy/big-sell edge yet';
     } else {
@@ -420,67 +480,129 @@ class DecisionEngine {
       if (leadSide == rawSide) {
         confidence += 10;
       } else if (leadSide != null && leadSide != 'Neutral') {
-        confidence -= 18;
+        confidence -= 20;
+        reason = 'Lead pair fights the book';
       }
 
       if (leadConviction >= minLeadConviction) {
-        confidence += 8;
+        confidence += 9;
       } else {
-        confidence -= 16;
+        confidence -= 18;
         reason = 'Lead pair edge too weak';
+      }
+
+      // Lead liquidity: thin tape = skip even if walls look big.
+      if (best != null && best.dayVolumeUsd < minLeadDayVolume) {
+        leadLiquidityOk = false;
+        confidence -= 14;
+        reason = 'Lead pair today volume too thin';
       }
 
       // Lead pair must not still have a heavy opposite wall.
       if (best != null) {
         final opp = rawSide == 'Buy' ? best.sellUsd : best.buyUsd;
         final own = rawSide == 'Buy' ? best.buyUsd : best.sellUsd;
-        if (opp > own * 0.55) {
-          confidence -= 12;
+        if (own <= 0 || opp > own * maxOppWallShare) {
+          leadOppOk = false;
+          confidence -= 14;
           reason = 'Lead pair still has a heavy opposite wall';
         }
       }
 
-      if (topAgree >= minTopAgree) {
+      // Consensus: top-3 agree, or top-2 + same-group confirmation.
+      consensusOk = topAgree >= 3 ||
+          (topAgree >= minTopAgree && groupAgree >= 2);
+      if (topAgree >= 3) {
+        confidence += 12;
+      } else if (topAgree >= minTopAgree && groupAgree >= 2) {
         confidence += 10;
+      } else if (topAgree >= minTopAgree) {
+        confidence += 4;
+        confidence -= 8;
+        reason = 'Need group confirmation or full top-3 agree';
       } else {
-        confidence -= 16;
+        confidence -= 18;
         reason = 'Top pairs disagree — wait for consensus';
       }
 
-      if (livePairs > 0) {
-        confidence += ((agreePairs / livePairs) * 12).round().clamp(0, 12);
+      if (directedPairs > 0) {
+        final breadth = agreePairs / directedPairs;
+        if (breadth >= 0.67) {
+          confidence += 10;
+        } else if (breadth >= 0.55) {
+          confidence += 5;
+        } else {
+          confidence -= 10;
+          reason = 'Breadth too weak across liquid pairs';
+        }
       }
 
       final flowAgree = rawSide == 'Buy' ? buyFlowVotes : sellFlowVotes;
       final flowOpp = rawSide == 'Buy' ? sellFlowVotes : buyFlowVotes;
-      if (flowAgree > flowOpp * 1.40) {
-        confidence += 8;
+      if (flowAgree > flowOpp * 1.55) {
+        confidence += 9;
+      } else if (flowAgree > flowOpp * 1.25) {
+        confidence += 5;
       } else if (flowOpp > flowAgree) {
-        confidence -= 12;
+        confidence -= 14;
+        reason = 'Pair flow fights the book side';
       }
 
-      if (groupAgree >= 2) {
-        confidence += 8;
+      if (groupAgree >= 3) {
+        confidence += 10;
+      } else if (groupAgree >= 2) {
+        confidence += 6;
+      }
+
+      // Single-name concentration: one pair owning the book is fragile.
+      if (best != null) {
+        final bookTotal = buyUsd + sellUsd;
+        final leadFlow = best.totalFlow;
+        if (bookTotal > 0 && leadFlow / bookTotal > maxPairConcentration) {
+          concentrationOk = false;
+          confidence -= 10;
+          reason = 'Too concentrated in one pair — wait for breadth';
+        }
+      }
+
+      // Market memory lean: soft but meaningful after enough hours.
+      if (marketLearned == rawSide) {
+        confidence += 7;
+      } else if (marketLearned != 'Neutral' && marketLearned != rawSide) {
+        confidence -= 9;
+        reason = 'Live side fights 48h learned lean';
       }
 
       // Session quality: soft boost/penalty, never invents a side alone.
-      confidence += (session - 6).clamp(-3, 4);
+      confidence += (session - 6).clamp(-4, 3);
+      if (session <= 4) {
+        confidence -= 3;
+      }
 
       if (latchedSide == rawSide && heldMs >= 5 * 60 * 1000) {
-        confidence += 5;
+        confidence += 4;
       }
       if (latchedSide == rawSide && heldMs >= 12 * 60 * 1000) {
         confidence += 4;
       }
 
+      // Require a minimum liquid universe so noise books don't TAKE.
+      if (liquidPairs < 3) {
+        confidence -= 10;
+        reason = 'Too few liquid pairs online';
+      }
+
       confidence = confidence.clamp(0, 100);
       if (confidence >= actionableScore &&
           leadConviction >= minLeadConviction &&
-          topAgree >= minTopAgree &&
+          consensusOk &&
+          leadOppOk &&
+          leadLiquidityOk &&
+          concentrationOk &&
           leadSide == rawSide) {
         reason = groupAgree >= 2
-            ? 'Strong ${rawSide.toLowerCase()} · group + top pairs agree'
-            : 'Strong ${rawSide.toLowerCase()} · book and lead pair agree';
+            ? 'Clean ${rawSide.toLowerCase()} · group + top pairs agree'
+            : 'Clean ${rawSide.toLowerCase()} · book, breadth, and lead agree';
       } else if (reason == 'Edge too thin — wait') {
         reason = 'Setup forming — need cleaner agreement';
       }
@@ -492,7 +614,12 @@ class DecisionEngine {
         rawSide != 'Neutral' &&
         leadSide == rawSide &&
         leadConviction >= minLeadConviction &&
-        topAgree >= minTopAgree;
+        consensusOk &&
+        leadOppOk &&
+        leadLiquidityOk &&
+        concentrationOk &&
+        liquidPairs >= 3 &&
+        dominanceShare(buyUsd, sellUsd) >= 0.62;
 
     final instruction = buildInstruction(
       actionable: actionable,

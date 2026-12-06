@@ -41,4 +41,22 @@ class NotificationService {
       );
     } catch (_) {}
   }
+
+  void showAction({
+    required String side,
+    required String pair,
+    required String grade,
+    required int confidence,
+  }) {
+    if (!_allowed || !kIsWeb) return;
+    try {
+      web.Notification(
+        'TAKE $side · $pair',
+        web.NotificationOptions(
+          body: 'Grade $grade · $confidence% conviction · action to do now',
+          tag: 'take-$side-$pair',
+        ),
+      );
+    } catch (_) {}
+  }
 }

@@ -9,6 +9,7 @@ import '../models/large_order.dart';
 import '../services/decision_engine.dart';
 import '../services/money_format.dart';
 import '../services/notification_service.dart';
+import '../services/sound_service.dart';
 
 typedef Moneyish = MoneyFormat;
 
@@ -36,13 +37,16 @@ class ObserverController extends ChangeNotifier {
   ObserverController({
     HyperliquidClient? client,
     NotificationService? notifications,
+    SoundService? sounds,
   })  : _client = client ?? HyperliquidClient(),
-        _notifications = notifications ?? NotificationService();
+        _notifications = notifications ?? NotificationService(),
+        _sounds = sounds ?? SoundService();
 
   static const _holdMs = DecisionEngine.holdMs;
 
   final HyperliquidClient _client;
   final NotificationService _notifications;
+  final SoundService _sounds;
 
   final Map<String, LargeOrder> _orders = {};
   final Set<String> _seenIds = {};
@@ -60,11 +64,14 @@ class ObserverController extends ChangeNotifier {
 
   double minUsd = 50000;
   bool notificationsOn = true;
+  bool soundsOn = true;
   bool watching = false;
   bool loading = false;
   String? error;
   DateTime? lastSync;
   int coveredPairs = 0;
+  bool _wasSetupReady = false;
+  String _lastActionAlertKey = '';
 
   String _focusSide = 'Neutral';
   String _focusPair = '';
@@ -445,6 +452,7 @@ class ObserverController extends ChangeNotifier {
                 ? 'Almost ready — confirming ${decision.side} once more'
                 : decision.instruction;
       }
+      _maybeAlertAction();
       return;
     }
 
@@ -539,12 +547,37 @@ class ObserverController extends ChangeNotifier {
       _pendingSide = '';
       _pendingCount = 0;
     }
+    _maybeAlertAction();
+  }
+
+  void _maybeAlertAction() {
+    final ready = focusActionable;
+    final key = '$_focusSide|$_focusPair|$_focusGrade';
+    final isNewAction =
+        ready && (!_wasSetupReady || key != _lastActionAlertKey);
+    if (isNewAction) {
+      _lastActionAlertKey = key;
+      if (soundsOn) {
+        unawaited(_sounds.playActionAlert(isBuy: _focusSide == 'Buy'));
+      }
+      if (notificationsOn) {
+        _notifications.showAction(
+          side: _focusSide,
+          pair: _focusPair,
+          grade: _focusGrade,
+          confidence: _focusConfidence,
+        );
+      }
+    }
+    if (!ready) _lastActionAlertKey = '';
+    _wasSetupReady = ready;
   }
 
   Future<void> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
     minUsd = prefs.getDouble('minUsd') ?? 50000;
     notificationsOn = prefs.getBool('notificationsOn') ?? true;
+    soundsOn = prefs.getBool('soundsOn') ?? true;
     _focusSide = prefs.getString('focusSide') ?? 'Neutral';
     _focusPair = prefs.getString('focusPair') ?? '';
     _focusSince = prefs.getInt('focusSince') ?? 0;
@@ -568,7 +601,11 @@ class ObserverController extends ChangeNotifier {
     await prefs.setInt('heldRankSince', _heldRankSince);
   }
 
-  Future<void> saveSettings({double? minimumUsd, bool? notify}) async {
+  Future<void> saveSettings({
+    double? minimumUsd,
+    bool? notify,
+    bool? sounds,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     if (minimumUsd != null) {
       minUsd = minimumUsd;
@@ -579,13 +616,21 @@ class ObserverController extends ChangeNotifier {
       await prefs.setBool('notificationsOn', notificationsOn);
       if (notificationsOn) await _notifications.requestPermission();
     }
+    if (sounds != null) {
+      soundsOn = sounds;
+      await prefs.setBool('soundsOn', soundsOn);
+      if (soundsOn) await _sounds.unlock();
+    }
     notifyListeners();
   }
+
+  Future<void> unlockAudio() => _sounds.unlock();
 
   Future<void> start() async {
     if (watching) return;
     watching = true;
     if (notificationsOn) await _notifications.requestPermission();
+    if (soundsOn) await _sounds.unlock();
     notifyListeners();
     await refresh(force: true);
     _timer?.cancel();

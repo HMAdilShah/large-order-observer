@@ -109,8 +109,18 @@ class _HomePageState extends State<HomePage> {
                 loading: c.loading,
                 error: c.error,
                 notificationsOn: c.notificationsOn,
-                onToggleNotify: (v) => c.saveSettings(notify: v),
-                onRefresh: c.loading ? null : () => c.refresh(force: true),
+                soundsOn: c.soundsOn,
+                onToggleNotify: (v) async {
+                  await c.unlockAudio();
+                  await c.saveSettings(notify: v);
+                },
+                onToggleSounds: (v) => c.saveSettings(sounds: v),
+                onRefresh: c.loading
+                    ? null
+                    : () async {
+                        await c.unlockAudio();
+                        await c.refresh(force: true);
+                      },
                 showInstall: _install.showInstallAction,
                 installBusy: _install.busy,
                 onInstall: _onInstallApp,
@@ -185,7 +195,9 @@ class _DecisionBar extends StatelessWidget {
     required this.loading,
     required this.error,
     required this.notificationsOn,
+    required this.soundsOn,
     required this.onToggleNotify,
+    required this.onToggleSounds,
     required this.onRefresh,
     required this.showInstall,
     required this.installBusy,
@@ -214,7 +226,9 @@ class _DecisionBar extends StatelessWidget {
   final bool loading;
   final String? error;
   final bool notificationsOn;
+  final bool soundsOn;
   final ValueChanged<bool> onToggleNotify;
+  final ValueChanged<bool> onToggleSounds;
   final VoidCallback? onRefresh;
   final bool showInstall;
   final bool installBusy;
@@ -318,6 +332,12 @@ class _DecisionBar extends StatelessWidget {
           ),
           const SizedBox(width: 4),
         ],
+        const Text('Sound', style: TextStyle(fontSize: 11, color: AppTheme.muted)),
+        Switch(
+          value: soundsOn,
+          onChanged: onToggleSounds,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
         const Text('Alerts', style: TextStyle(fontSize: 11, color: AppTheme.muted)),
         Switch(
           value: notificationsOn,

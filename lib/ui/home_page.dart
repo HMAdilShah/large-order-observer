@@ -9,7 +9,6 @@ import '../data/exness_pairs.dart';
 import '../models/large_order.dart';
 import '../services/apex_signal_log.dart';
 import '../services/boot_status.dart';
-import '../services/decision_engine.dart';
 import '../services/install_app_service.dart';
 import '../services/money_format.dart';
 import '../services/pair_memory.dart';
@@ -126,7 +125,8 @@ class _HomePageState extends State<HomePage> {
     final top = c.topPair;
     final asOf = c.lastSync == null ? '—' : MoneyFormat.asOf(c.lastSync!);
     final held = c.focusSince == null ? null : MoneyFormat.clock(c.focusSince!);
-    final alerts = c.focusAlerts;
+    final confirmed = c.confirmedSetups;
+    final confirmedTakes = c.confirmedTakesSoFar;
     final orders = c.orders.take(24).toList();
     final rows = c.filteredPairStats(_query);
     final suggestions = _query.isEmpty ? const <String>[] : c.searchPairs(_query);
@@ -162,6 +162,10 @@ class _HomePageState extends State<HomePage> {
                   grade: c.focusGrade,
                   confidence: c.focusConfidence,
                   actionable: c.focusActionable,
+                  confirming: c.isConfirming,
+                  confirmingSide: c.confirmingSide,
+                  confirmingCount: c.confirmingCount,
+                  confirmingNeeded: c.confirmingNeeded,
                   latchedSide: c.latchedSide,
                   reason: c.decisionReason,
                   instruction: c.instruction,
@@ -193,11 +197,29 @@ class _HomePageState extends State<HomePage> {
                   onInstall: _onInstallApp,
                   narrow: narrow,
                 ),
-              if (c.liveAlerts.isNotEmpty || c.urgentBanner != null) ...[
+                const SizedBox(height: 8),
+                _ConfirmedFocusPanel(
+                  actionable: c.focusActionable,
+                  confirming: c.isConfirming,
+                  confirmingSide: c.confirmingSide,
+                  confirmingCount: c.confirmingCount,
+                  confirmingNeeded: c.confirmingNeeded,
+                  side: c.focusActionable ? c.latchedSide : 'Neutral',
+                  pair: c.focusActionable ? c.focusPair : '',
+                  grade: c.focusGrade,
+                  confidence: c.focusConfidence,
+                  instruction: c.instruction,
+                  reason: c.decisionReason,
+                  setups: confirmed,
+                  dirColor: _dirColor,
+                  narrow: narrow,
+                  onSelectPair: _selectPair,
+                ),
+              if (c.liveAlerts.where((a) => a.isTake).isNotEmpty) ...[
                 const SizedBox(height: 8),
                 _AlertStack(
-                  alerts: c.liveAlerts,
-                  fallbackText: c.urgentBanner,
+                  alerts: c.liveAlerts.where((a) => a.isTake).toList(),
+                  fallbackText: null,
                   dirColor: _dirColor,
                   onDismissOne: c.dismissLiveAlert,
                   onDismissAll: c.dismissAllLiveAlerts,
@@ -221,8 +243,8 @@ class _HomePageState extends State<HomePage> {
                     builder: (context, constraints) {
                       final wide = constraints.maxWidth >= 920;
                       final boardHeight = math.max(
-                        narrow ? 420.0 : 480.0,
-                        constraints.maxHeight * 0.78,
+                        narrow ? 360.0 : 420.0,
+                        constraints.maxHeight * 0.72,
                       );
                       final board = _PairBoard(
                         rows: rows,
@@ -266,6 +288,15 @@ class _HomePageState extends State<HomePage> {
                           ),
                           slivers: [
                             SliverToBoxAdapter(
+                              child: _ConfirmedTakesPanel(
+                                signals: confirmedTakes,
+                                dirColor: _dirColor,
+                                narrow: narrow,
+                                onSelectPair: _selectPair,
+                              ),
+                            ),
+                            const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                            SliverToBoxAdapter(
                               child: _PairSearchPanel(
                                 controller: _search,
                                 focusNode: _searchFocus,
@@ -280,23 +311,6 @@ class _HomePageState extends State<HomePage> {
                                 },
                                 dirColor: _dirColor,
                                 narrow: narrow,
-                              ),
-                            ),
-                            const SliverToBoxAdapter(child: SizedBox(height: 8)),
-                            SliverToBoxAdapter(
-                              child: _FocusStrip(
-                                alerts: alerts,
-                                dirColor: _dirColor,
-                                narrow: narrow,
-                              ),
-                            ),
-                            const SliverToBoxAdapter(child: SizedBox(height: 8)),
-                            SliverToBoxAdapter(
-                              child: _ApexSoFarPanel(
-                                signals: c.apexSignalsSoFar,
-                                dirColor: _dirColor,
-                                narrow: narrow,
-                                onSelectPair: _selectPair,
                               ),
                             ),
                             const SliverToBoxAdapter(child: SizedBox(height: 8)),
@@ -691,6 +705,10 @@ class _DecisionBar extends StatelessWidget {
     required this.grade,
     required this.confidence,
     required this.actionable,
+    required this.confirming,
+    required this.confirmingSide,
+    required this.confirmingCount,
+    required this.confirmingNeeded,
     required this.latchedSide,
     required this.reason,
     required this.instruction,
@@ -721,6 +739,10 @@ class _DecisionBar extends StatelessWidget {
   final String grade;
   final int confidence;
   final bool actionable;
+  final bool confirming;
+  final String confirmingSide;
+  final int confirmingCount;
+  final int confirmingNeeded;
   final String latchedSide;
   final String reason;
   final String instruction;
@@ -747,46 +769,63 @@ class _DecisionBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final badgeLabel = battle
-        ? 'WAIT · BATTLE'
-        : actionable
-            ? 'TAKE ${direction.toUpperCase()}'
-            : 'WAIT · $grade';
+    final badgeLabel = actionable
+        ? 'CONFIRMED · TAKE ${direction.toUpperCase()}'
+        : confirming
+            ? 'CONFIRMING · ${confirmingSide.toUpperCase()} $confirmingCount/$confirmingNeeded'
+            : battle
+                ? 'NO FOCUS · BATTLE'
+                : 'NO CONFIRMED FOCUS';
+    final badgeColor = actionable
+        ? directionColor
+        : confirming
+            ? AppTheme.accent
+            : AppTheme.muted;
     final badge = Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: directionColor.withValues(alpha: 0.14),
+        color: badgeColor.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: directionColor),
+        border: Border.all(color: badgeColor),
       ),
       child: Text(
         badgeLabel,
         style: TextStyle(
-          color: directionColor,
+          color: badgeColor,
           fontWeight: FontWeight.w900,
-          fontSize: narrow ? 15 : 18,
-          letterSpacing: 0.4,
+          fontSize: narrow ? 14 : 17,
+          letterSpacing: 0.3,
         ),
       ),
     );
+
+    final headline = actionable
+        ? instruction
+        : confirming
+            ? 'Almost ready — confirming $confirmingSide ($confirmingCount/$confirmingNeeded)'
+            : 'Do nothing now — wait for a confirmed TAKE';
 
     final detail = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          instruction,
+          headline,
           style: TextStyle(
             fontWeight: FontWeight.w800,
-            fontSize: narrow ? 13 : 14,
+            fontSize: narrow ? 13 : 15,
             height: 1.3,
             color: actionable ? directionColor : AppTheme.text,
           ),
         ),
         const SizedBox(height: 3),
         Text(
-          'Grade $grade · $confidence% · as of $asOf'
-          '${heldSince == null ? '' : ' · held since $heldSince'}'
-          '${latchedSide == 'Neutral' ? '' : ' · latch $latchedSide'}',
+          actionable
+              ? 'Grade $grade · $confidence% · as of $asOf'
+                  '${heldSince == null ? '' : ' · held since $heldSince'}'
+                  '${top == null ? '' : ' · ${top!.pair}'}'
+              : confirming
+                  ? 'Engine likes $confirmingSide · needs $confirmingNeeded confirms · as of $asOf'
+                  : 'Only confirmed TAKEs are shown above · as of $asOf',
           style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.25),
         ),
         if (actionable && top != null) ...[
@@ -794,18 +833,16 @@ class _DecisionBar extends StatelessWidget {
           Text(
             '${top!.pair} · ${ExnessPairs.groupOf(top!.pair)} · '
             'Big buy ${MoneyFormat.usd(top!.buyUsd)} / '
-            'Big sell ${MoneyFormat.usd(top!.sellUsd)}',
-            style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.25),
+            'Big sell ${MoneyFormat.usd(top!.sellUsd)} · '
+            'Top-3 $topAgree/3 · group $groupAgree',
+            style: TextStyle(
+              color: directionColor,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+            ),
           ),
         ],
-        const SizedBox(height: 2),
-        Text(
-          'Top-3 $topAgree/3 · group $groupAgree · session $sessionQuality/10 · '
-          'TAKE needs ${DecisionEngine.entryConfirmsNeeded}+ confirms · '
-          'holds ~$holdMinutes min · flip ${DecisionEngine.flipConfirmsNeeded}x + '
-          '${DecisionEngine.flipCooldownMs ~/ 60000}m cool-down',
-          style: const TextStyle(color: AppTheme.accent, fontSize: 11),
-        ),
         if (!actionable && reason.isNotEmpty) ...[
           const SizedBox(height: 2),
           Text(
@@ -1056,8 +1093,8 @@ class _AlertStack extends StatelessWidget {
   }
 }
 
-class _ApexSoFarPanel extends StatelessWidget {
-  const _ApexSoFarPanel({
+class _ConfirmedTakesPanel extends StatelessWidget {
+  const _ConfirmedTakesPanel({
     required this.signals,
     required this.dirColor,
     required this.narrow,
@@ -1084,12 +1121,12 @@ class _ApexSoFarPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'A+ signals so far · ${signals.length} kept (~48h)',
+            'Confirmed TAKEs so far · ${signals.length}',
             style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
           ),
           const SizedBox(height: 2),
           const Text(
-            'Every A+/TAKE the desk has locked while running. Tap a row to inspect.',
+            'Only fully confirmed decisions. Unconfirmed setups are hidden.',
             style: TextStyle(color: AppTheme.muted, fontSize: 11),
           ),
           const SizedBox(height: 8),
@@ -1097,12 +1134,11 @@ class _ApexSoFarPanel extends StatelessWidget {
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 8),
               child: Text(
-                'No A+ yet — they appear here as soon as an A+ lean prints.',
+                'No confirmed TAKE yet — wait for the engine to lock one.',
                 style: TextStyle(color: AppTheme.muted, fontSize: 12),
               ),
             )
           else
-            // No nested ListView — keeps page scroll smooth on web/trackpad.
             Column(
               children: [
                 for (var index = 0; index < shown.length; index++) ...[
@@ -1218,145 +1254,167 @@ class _ApexRow extends StatelessWidget {
   }
 }
 
-class _FocusStrip extends StatelessWidget {
-  const _FocusStrip({
-    required this.alerts,
+class _ConfirmedFocusPanel extends StatelessWidget {
+  const _ConfirmedFocusPanel({
+    required this.actionable,
+    required this.confirming,
+    required this.confirmingSide,
+    required this.confirmingCount,
+    required this.confirmingNeeded,
+    required this.side,
+    required this.pair,
+    required this.grade,
+    required this.confidence,
+    required this.instruction,
+    required this.reason,
+    required this.setups,
     required this.dirColor,
     required this.narrow,
+    required this.onSelectPair,
   });
 
-  final List<FocusAlert> alerts;
+  final bool actionable;
+  final bool confirming;
+  final String confirmingSide;
+  final int confirmingCount;
+  final int confirmingNeeded;
+  final String side;
+  final String pair;
+  final String grade;
+  final int confidence;
+  final String instruction;
+  final String reason;
+  final List<FocusAlert> setups;
   final Color Function(String) dirColor;
   final bool narrow;
+  final ValueChanged<String> onSelectPair;
 
   @override
   Widget build(BuildContext context) {
-    final shown = alerts.take(narrow ? 4 : 8).toList();
+    final color = actionable ? dirColor(side) : AppTheme.muted;
+    final shown = setups.take(narrow ? 3 : 4).toList();
+
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
       decoration: BoxDecoration(
-        color: AppTheme.panel,
+        color: actionable ? color.withValues(alpha: 0.08) : AppTheme.panel,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.line),
+        border: Border.all(
+          color: actionable ? color : AppTheme.line,
+          width: actionable ? 1.6 : 1,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Latest setups now · A+/A/B aligned with today focus',
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-          ),
-          const SizedBox(height: 2),
-          const Text(
-            'Live top cards. Trade A+/A/B only — skip C/WAIT, battles, against-focus.',
-            style: TextStyle(color: AppTheme.muted, fontSize: 11),
+          Text(
+            actionable
+                ? 'CONFIRMED FOCUS — trade this'
+                : confirming
+                    ? 'CONFIRMING — not ready yet'
+                    : 'NO CONFIRMED FOCUS — do nothing',
+            style: TextStyle(
+              color: actionable
+                  ? color
+                  : confirming
+                      ? AppTheme.accent
+                      : AppTheme.muted,
+              fontWeight: FontWeight.w900,
+              fontSize: narrow ? 14 : 16,
+              letterSpacing: 0.2,
+            ),
           ),
           const SizedBox(height: 6),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final cols = constraints.maxWidth < 560
-                  ? 1
-                  : constraints.maxWidth < 900
-                      ? 2
-                      : 4;
-              final gap = 6.0;
-              final cardWidth = (constraints.maxWidth - gap * (cols - 1)) / cols;
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
+          if (actionable) ...[
+            Text(
+              '$side $pair · $grade · $confidence%',
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w900,
+                fontSize: narrow ? 20 : 24,
+                height: 1.15,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              instruction,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+              ),
+            ),
+            if (shown.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              const Text(
+                'Confirmed pairs on this side',
+                style: TextStyle(
+                  color: AppTheme.muted,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 11,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
                 children: [
-                  for (var index = 0; index < shown.length; index++)
-                    SizedBox(
-                      width: cardWidth,
-                      child: _FocusCard(
-                        index: index,
-                        alert: shown[index],
-                        color: dirColor(shown[index].direction),
-                        compact: true,
+                  for (var i = 0; i < shown.length; i++)
+                    InkWell(
+                      onTap: () => onSelectPair(shown[i].pair),
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                        decoration: BoxDecoration(
+                          color: AppTheme.ink,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: dirColor(shown[i].direction)
+                                .withValues(alpha: 0.55),
+                          ),
+                        ),
+                        child: Text(
+                          '${shown[i].pair} · ${shown[i].grade} · ${shown[i].confidence}%',
+                          style: TextStyle(
+                            color: dirColor(shown[i].direction),
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                          ),
+                        ),
                       ),
                     ),
                 ],
-              );
-            },
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _FocusCard extends StatelessWidget {
-  const _FocusCard({
-    required this.index,
-    required this.alert,
-    required this.color,
-    required this.compact,
-  });
-
-  final int index;
-  final FocusAlert alert;
-  final Color color;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFF101821),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.55)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Text(
-                  '#${index + 1}  ${alert.pair}  ·  ${ExnessPairs.label(alert.pair)}',
-                  softWrap: true,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: compact ? 13 : 14,
-                    height: 1.3,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '${alert.grade} · ${alert.direction.toUpperCase()}',
-                style: TextStyle(
-                  color: color,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 12,
-                ),
               ),
             ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '${alert.confidence}% · ${alert.reason}',
-            softWrap: true,
-            style: TextStyle(
-              color: alert.grade == 'WAIT' ? AppTheme.muted : color,
-              fontSize: 12,
-              height: 1.35,
-              fontWeight: FontWeight.w700,
+          ] else if (confirming) ...[
+            Text(
+              '$confirmingSide · confirm $confirmingCount / $confirmingNeeded',
+              style: const TextStyle(
+                color: AppTheme.accent,
+                fontWeight: FontWeight.w900,
+                fontSize: 18,
+              ),
             ),
-          ),
-          Text(
-            'Today volume  ${MoneyFormat.usd(alert.dayVolumeUsd)}',
-            softWrap: true,
-            style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.4),
-          ),
-          Text(
-            'Big buy / sell now  ${MoneyFormat.usd(alert.flowUsd)}',
-            softWrap: true,
-            style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.4),
-          ),
+            const SizedBox(height: 4),
+            Text(
+              reason.isEmpty
+                  ? 'Waiting for consecutive confirms before TAKE locks.'
+                  : reason,
+              style: const TextStyle(color: AppTheme.muted, fontSize: 12),
+            ),
+          ] else ...[
+            const Text(
+              'Ignore unconfirmed cards and noise. When a TAKE locks, it appears here only.',
+              style: TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.35),
+            ),
+            if (reason.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                reason,
+                style: const TextStyle(color: AppTheme.muted, fontSize: 11),
+              ),
+            ],
+          ],
         ],
       ),
     );

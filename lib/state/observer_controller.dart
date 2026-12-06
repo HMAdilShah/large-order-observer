@@ -163,6 +163,34 @@ class ObserverController extends ChangeNotifier {
       _focusSince > 0 ? DateTime.fromMillisecondsSinceEpoch(_focusSince) : null;
   int get holdMinutes => (_holdMs / 60000).round();
 
+  /// True while a TAKE side is counting consecutive confirms.
+  bool get isConfirming =>
+      !focusActionable &&
+      _entryPendingSide.isNotEmpty &&
+      _entryPendingCount > 0;
+
+  String get confirmingSide => _entryPendingSide;
+  int get confirmingCount => _entryPendingCount;
+  int get confirmingNeeded =>
+      DecisionEngine.entryConfirmsFor(_focusConfidence == 0 ? 72 : _focusConfidence);
+
+  /// Only confirmed, trade-grade pairs aligned with the live TAKE side.
+  List<FocusAlert> get confirmedSetups {
+    if (!focusActionable) return const [];
+    return focusAlerts
+        .where(
+          (a) =>
+              DecisionEngine.isTradeGrade(a.grade) &&
+              (a.direction == _focusSide) &&
+              (_focusSide == 'Buy' || _focusSide == 'Sell'),
+        )
+        .toList();
+  }
+
+  /// Confirmed TAKE history only (not unconfirmed A+ noise).
+  List<ApexSignal> get confirmedTakesSoFar =>
+      _apexLog.items.where((s) => s.source == 'take').toList();
+
   List<LargeOrder> get orders {
     final byId = {for (final order in _orders.values) order.id: order};
     final fresh = _orders.values.toList()

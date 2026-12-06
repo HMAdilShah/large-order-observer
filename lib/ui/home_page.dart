@@ -1,3 +1,7 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../data/exness_pairs.dart';
@@ -21,6 +25,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   ObserverController get c => widget.controller;
+  final _pageScroll = ScrollController();
   final _pairScroll = ScrollController();
   final _orderScroll = ScrollController();
   final _search = TextEditingController();
@@ -68,6 +73,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    _pageScroll.dispose();
     _pairScroll.dispose();
     _orderScroll.dispose();
     _search.dispose();
@@ -127,138 +133,202 @@ class _HomePageState extends State<HomePage> {
     final width = MediaQuery.sizeOf(context).width;
     final narrow = width < 760;
 
+    final showLoadBar = c.loadActive ||
+        c.loading ||
+        c.lastSync == null ||
+        c.loadStep == 'Connecting' ||
+        c.error != null ||
+        (c.loadStep == 'Ready' && c.loadElapsedSec > 0 && c.loadElapsedSec < 8);
+
     return Scaffold(
       body: SafeArea(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(narrow ? 8 : 10, 8, narrow ? 8 : 10, 8),
-          child: Column(
-            children: [
-              _DecisionBar(
-                direction: direction,
-                directionColor: directionColor,
-                grade: c.focusGrade,
-                confidence: c.focusConfidence,
-                actionable: c.focusActionable,
-                latchedSide: c.latchedSide,
-                reason: c.decisionReason,
-                instruction: c.instruction,
-                topAgree: c.topAgree,
-                groupAgree: c.groupAgree,
-                sessionQuality: c.sessionQuality,
-                battle: c.battle,
-                asOf: asOf,
-                heldSince: held,
-                holdMinutes: c.holdMinutes,
-                top: top,
-                covered: c.coveredPairs,
-                total: ExnessPairs.allPairs.length,
-                loading: c.loading,
-                error: c.error,
-                notificationsAllowed: c.notificationsAllowed,
-                notificationHint: c.notificationHint,
-                onEnableAlerts: () async {
-                  await c.unlockAudio();
-                  await c.ensureAlertsInevitable();
-                },
-                onRefresh: () async {
-                  await c.unlockAudio();
-                  await c.ensureAlertsInevitable();
-                  await c.refresh(force: true);
-                },
-                showInstall: _install.showInstallAction,
-                installBusy: _install.busy,
-                onInstall: _onInstallApp,
-                narrow: narrow,
-              ),
-              if (c.urgentBanner != null) ...[
-                const SizedBox(height: 8),
-                _UrgentBanner(
-                  text: c.urgentBanner!,
-                  onDismiss: c.dismissUrgentBanner,
-                ),
-              ],
-              if (c.loadActive ||
-                  c.loading ||
-                  c.lastSync == null ||
-                  c.loadStep == 'Ready' ||
-                  c.loadStep == 'Connecting' ||
-                  c.error != null) ...[
-                const SizedBox(height: 8),
-                _LoadStatusBar(
-                  step: c.loadStep,
-                  detail: c.loadDetail,
-                  percent: c.loadPercent,
-                  elapsedSec: c.loadElapsedSec,
-                  etaSec: c.loadEtaSec,
-                  active: c.loadActive || c.loading || c.lastSync == null,
-                ),
-              ],
-              const SizedBox(height: 8),
-              _PairSearchPanel(
-                controller: _search,
-                focusNode: _searchFocus,
-                query: _query,
-                suggestions: suggestions,
-                insight: insight,
-                onChanged: _onSearchChanged,
-                onSelect: _selectPair,
-                onClear: () {
-                  _search.clear();
-                  _onSearchChanged('');
-                },
-                dirColor: _dirColor,
-                narrow: narrow,
-              ),
-              const SizedBox(height: 8),
-              _FocusStrip(
-                alerts: alerts,
-                dirColor: _dirColor,
-                narrow: narrow,
-              ),
-              const SizedBox(height: 8),
-              _ApexSoFarPanel(
-                signals: c.apexSignalsSoFar,
-                dirColor: _dirColor,
-                narrow: narrow,
-                onSelectPair: _selectPair,
-              ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final wide = constraints.maxWidth >= 920;
-                    final board = _PairBoard(
-                      rows: rows,
-                      scrollController: _pairScroll,
-                    );
-                    final bigOrders = _BigOrderStrip(
-                      orders: orders,
-                      scrollController: _orderScroll,
-                    );
-                    if (!wide) {
-                      return Column(
-                        children: [
-                          Expanded(flex: 3, child: board),
-                          const SizedBox(height: 8),
-                          Expanded(flex: 2, child: bigOrders),
-                        ],
-                      );
-                    }
-                    return Row(
-                      children: [
-                        Expanded(flex: 7, child: board),
-                        const SizedBox(width: 8),
-                        Expanded(flex: 3, child: bigOrders),
-                      ],
-                    );
+        child: ScrollConfiguration(
+          behavior: const _DeskScrollBehavior(),
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(narrow ? 8 : 10, 8, narrow ? 8 : 10, 8),
+            child: Column(
+              children: [
+                _DecisionBar(
+                  direction: direction,
+                  directionColor: directionColor,
+                  grade: c.focusGrade,
+                  confidence: c.focusConfidence,
+                  actionable: c.focusActionable,
+                  latchedSide: c.latchedSide,
+                  reason: c.decisionReason,
+                  instruction: c.instruction,
+                  topAgree: c.topAgree,
+                  groupAgree: c.groupAgree,
+                  sessionQuality: c.sessionQuality,
+                  battle: c.battle,
+                  asOf: asOf,
+                  heldSince: held,
+                  holdMinutes: c.holdMinutes,
+                  top: top,
+                  covered: c.coveredPairs,
+                  total: ExnessPairs.allPairs.length,
+                  loading: c.loading,
+                  error: c.error,
+                  notificationsAllowed: c.notificationsAllowed,
+                  notificationHint: c.notificationHint,
+                  onEnableAlerts: () async {
+                    await c.unlockAudio();
+                    await c.ensureAlertsInevitable();
                   },
+                  onRefresh: () async {
+                    await c.unlockAudio();
+                    await c.ensureAlertsInevitable();
+                    await c.refresh(force: true);
+                  },
+                  showInstall: _install.showInstallAction,
+                  installBusy: _install.busy,
+                  onInstall: _onInstallApp,
+                  narrow: narrow,
                 ),
-              ),
-            ],
+                if (c.urgentBanner != null) ...[
+                  const SizedBox(height: 8),
+                  _UrgentBanner(
+                    text: c.urgentBanner!,
+                    onDismiss: c.dismissUrgentBanner,
+                  ),
+                ],
+                if (showLoadBar) ...[
+                  const SizedBox(height: 8),
+                  _LoadStatusBar(
+                    step: c.loadStep,
+                    detail: c.loadDetail,
+                    percent: c.loadPercent,
+                    elapsedSec: c.loadElapsedSec,
+                    etaSec: c.loadEtaSec,
+                    active: c.loadActive || c.loading || c.lastSync == null,
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final wide = constraints.maxWidth >= 920;
+                      final boardHeight = math.max(
+                        narrow ? 420.0 : 480.0,
+                        constraints.maxHeight * 0.78,
+                      );
+                      final board = _PairBoard(
+                        rows: rows,
+                        scrollController: _pairScroll,
+                      );
+                      final bigOrders = _BigOrderStrip(
+                        orders: orders,
+                        scrollController: _orderScroll,
+                      );
+                      final markets = wide
+                          ? SizedBox(
+                              height: boardHeight,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(flex: 7, child: board),
+                                  const SizedBox(width: 8),
+                                  Expanded(flex: 3, child: bigOrders),
+                                ],
+                              ),
+                            )
+                          : SizedBox(
+                              height: boardHeight + 220,
+                              child: Column(
+                                children: [
+                                  Expanded(flex: 3, child: board),
+                                  const SizedBox(height: 8),
+                                  Expanded(flex: 2, child: bigOrders),
+                                ],
+                              ),
+                            );
+
+                      return Scrollbar(
+                        controller: _pageScroll,
+                        thumbVisibility: kIsWeb,
+                        child: CustomScrollView(
+                          controller: _pageScroll,
+                          primary: false,
+                          physics: const AlwaysScrollableScrollPhysics(
+                            parent: ClampingScrollPhysics(),
+                          ),
+                          slivers: [
+                            SliverToBoxAdapter(
+                              child: _PairSearchPanel(
+                                controller: _search,
+                                focusNode: _searchFocus,
+                                query: _query,
+                                suggestions: suggestions,
+                                insight: insight,
+                                onChanged: _onSearchChanged,
+                                onSelect: _selectPair,
+                                onClear: () {
+                                  _search.clear();
+                                  _onSearchChanged('');
+                                },
+                                dirColor: _dirColor,
+                                narrow: narrow,
+                              ),
+                            ),
+                            const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                            SliverToBoxAdapter(
+                              child: _FocusStrip(
+                                alerts: alerts,
+                                dirColor: _dirColor,
+                                narrow: narrow,
+                              ),
+                            ),
+                            const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                            SliverToBoxAdapter(
+                              child: _ApexSoFarPanel(
+                                signals: c.apexSignalsSoFar,
+                                dirColor: _dirColor,
+                                narrow: narrow,
+                                onSelectPair: _selectPair,
+                              ),
+                            ),
+                            const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                            SliverToBoxAdapter(child: markets),
+                            const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
+  }
+}
+
+class _DeskScrollBehavior extends MaterialScrollBehavior {
+  const _DeskScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+      };
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) {
+    return const AlwaysScrollableScrollPhysics(parent: ClampingScrollPhysics());
+  }
+
+  @override
+  Widget buildScrollbar(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) {
+    // Keep native scrollbars via explicit Scrollbar widgets on key panes.
+    return child;
   }
 }
 
@@ -904,7 +974,7 @@ class _ApexSoFarPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final shown = signals.take(narrow ? 6 : 10).toList();
+    final shown = signals.take(narrow ? 4 : 6).toList();
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
@@ -935,99 +1005,117 @@ class _ApexSoFarPanel extends StatelessWidget {
               ),
             )
           else
-            SizedBox(
-              height: narrow ? 120 : 132,
-              child: ListView.separated(
-                itemCount: shown.length,
-                separatorBuilder: (context, index) => const Divider(
-                  height: 1,
-                  color: AppTheme.line,
-                ),
-                itemBuilder: (context, index) {
-                  final signal = shown[index];
-                  final color = dirColor(signal.side);
-                  return InkWell(
-                    onTap: () => onSelectPair(signal.pair),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: narrow ? 64 : 78,
-                            child: Text(
-                              MoneyFormat.clock(signal.at),
-                              style: const TextStyle(
-                                color: AppTheme.muted,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            flex: 3,
-                            child: Text(
-                              '${signal.pair} · ${ExnessPairs.label(signal.pair)}',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              signal.source == 'take' ? 'TAKE' : 'A+',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: AppTheme.accent,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              signal.side.toUpperCase(),
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: color,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              '${signal.confidence}%',
-                              textAlign: TextAlign.right,
-                              style: TextStyle(
-                                color: color,
-                                fontWeight: FontWeight.w800,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                          if (!narrow) ...[
-                            const SizedBox(width: 8),
-                            Expanded(
-                              flex: 2,
-                              child: Text(
-                                'B ${MoneyFormat.usd(signal.buyUsd)} / S ${MoneyFormat.usd(signal.sellUsd)}',
-                                textAlign: TextAlign.right,
-                                style: const TextStyle(
-                                  color: AppTheme.muted,
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
+            // No nested ListView — keeps page scroll smooth on web/trackpad.
+            Column(
+              children: [
+                for (var index = 0; index < shown.length; index++) ...[
+                  if (index > 0) const Divider(height: 1, color: AppTheme.line),
+                  _ApexRow(
+                    signal: shown[index],
+                    color: dirColor(shown[index].side),
+                    narrow: narrow,
+                    onTap: () => onSelectPair(shown[index].pair),
+                  ),
+                ],
+              ],
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _ApexRow extends StatelessWidget {
+  const _ApexRow({
+    required this.signal,
+    required this.color,
+    required this.narrow,
+    required this.onTap,
+  });
+
+  final ApexSignal signal;
+  final Color color;
+  final bool narrow;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          children: [
+            SizedBox(
+              width: narrow ? 64 : 78,
+              child: Text(
+                MoneyFormat.clock(signal.at),
+                style: const TextStyle(
+                  color: AppTheme.muted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            Expanded(
+              flex: 3,
+              child: Text(
+                '${signal.pair} · ${ExnessPairs.label(signal.pair)}',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+            Expanded(
+              child: Text(
+                signal.source == 'take' ? 'TAKE' : 'A+',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: AppTheme.accent,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 11,
+                ),
+              ),
+            ),
+            Expanded(
+              child: Text(
+                signal.side.toUpperCase(),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: color,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+            Expanded(
+              child: Text(
+                '${signal.confidence}%',
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  color: color,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+            if (!narrow) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: Text(
+                  'B ${MoneyFormat.usd(signal.buyUsd)} / S ${MoneyFormat.usd(signal.sellUsd)}',
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(
+                    color: AppTheme.muted,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -1049,7 +1137,7 @@ class _FocusStrip extends StatelessWidget {
     final shown = alerts.take(narrow ? 4 : 8).toList();
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
       decoration: BoxDecoration(
         color: AppTheme.panel,
         borderRadius: BorderRadius.circular(12),
@@ -1067,7 +1155,7 @@ class _FocusStrip extends StatelessWidget {
             'Live top cards. Trade A+/A/B only — skip C/WAIT, battles, against-focus.',
             style: TextStyle(color: AppTheme.muted, fontSize: 11),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           LayoutBuilder(
             builder: (context, constraints) {
               final cols = constraints.maxWidth < 560
@@ -1088,7 +1176,7 @@ class _FocusStrip extends StatelessWidget {
                         index: index,
                         alert: shown[index],
                         color: dirColor(shown[index].direction),
-                        compact: narrow && cols > 1,
+                        compact: true,
                       ),
                     ),
                 ],
@@ -1228,8 +1316,15 @@ class _PairBoard extends StatelessWidget {
           ),
           const Divider(height: 1, color: AppTheme.line),
           Expanded(
-            child: ListView.builder(
+            child: Scrollbar(
               controller: scrollController,
+              thumbVisibility: kIsWeb,
+              child: ListView.builder(
+              controller: scrollController,
+              primary: false,
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: ClampingScrollPhysics(),
+              ),
               itemCount: rows.length,
               itemExtent: 28,
               itemBuilder: (context, index) {
@@ -1323,6 +1418,7 @@ class _PairBoard extends StatelessWidget {
                   ),
                 );
               },
+              ),
             ),
           ),
         ],
@@ -1378,8 +1474,15 @@ class _BigOrderStrip extends StatelessWidget {
                       style: TextStyle(color: AppTheme.muted, fontSize: 12),
                     ),
                   )
-                : ListView.builder(
+                : Scrollbar(
                     controller: scrollController,
+                    thumbVisibility: kIsWeb,
+                    child: ListView.builder(
+                    controller: scrollController,
+                    primary: false,
+                    physics: const AlwaysScrollableScrollPhysics(
+                      parent: ClampingScrollPhysics(),
+                    ),
                     itemCount: orders.length,
                     itemExtent: 32,
                     itemBuilder: (context, index) {
@@ -1438,6 +1541,7 @@ class _BigOrderStrip extends StatelessWidget {
                         ),
                       );
                     },
+                    ),
                   ),
           ),
         ],

@@ -38,16 +38,43 @@ class SoundService {
         ctx,
         frequency: isBuy ? 880 : 620,
         durationSec: 0.12,
-        gain: 0.07,
+        gain: 0.09,
         startAt: ctx.currentTime,
       );
       await _tone(
         ctx,
         frequency: isBuy ? 1175 : 440,
-        durationSec: 0.16,
-        gain: 0.08,
+        durationSec: 0.18,
+        gain: 0.1,
         startAt: ctx.currentTime + 0.14,
       );
+      await _tone(
+        ctx,
+        frequency: isBuy ? 1320 : 380,
+        durationSec: 0.2,
+        gain: 0.08,
+        startAt: ctx.currentTime + 0.34,
+      );
+    } catch (_) {}
+  }
+
+  /// Louder triple chirp for new A+ setups.
+  Future<void> playAPlusAlert({required bool isBuy}) async {
+    if (!kIsWeb) return;
+    try {
+      await unlock();
+      final ctx = _ctx;
+      if (ctx == null) return;
+      final base = isBuy ? 920.0 : 560.0;
+      for (var i = 0; i < 3; i++) {
+        await _tone(
+          ctx,
+          frequency: base + (i * 80),
+          durationSec: 0.11,
+          gain: 0.1,
+          startAt: ctx.currentTime + (i * 0.16),
+        );
+      }
     } catch (_) {}
   }
 

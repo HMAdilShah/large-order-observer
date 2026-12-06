@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../data/exness_pairs.dart';
 import '../models/large_order.dart';
+import '../services/apex_signal_log.dart';
 import '../services/boot_status.dart';
 import '../services/install_app_service.dart';
 import '../services/money_format.dart';
@@ -153,15 +154,15 @@ class _HomePageState extends State<HomePage> {
                 total: ExnessPairs.allPairs.length,
                 loading: c.loading,
                 error: c.error,
-                notificationsOn: c.notificationsOn,
-                soundsOn: c.soundsOn,
-                onToggleNotify: (v) async {
+                notificationsAllowed: c.notificationsAllowed,
+                notificationHint: c.notificationHint,
+                onEnableAlerts: () async {
                   await c.unlockAudio();
-                  await c.saveSettings(notify: v);
+                  await c.ensureAlertsInevitable();
                 },
-                onToggleSounds: (v) => c.saveSettings(sounds: v),
                 onRefresh: () async {
                   await c.unlockAudio();
+                  await c.ensureAlertsInevitable();
                   await c.refresh(force: true);
                 },
                 showInstall: _install.showInstallAction,
@@ -169,6 +170,13 @@ class _HomePageState extends State<HomePage> {
                 onInstall: _onInstallApp,
                 narrow: narrow,
               ),
+              if (c.urgentBanner != null) ...[
+                const SizedBox(height: 8),
+                _UrgentBanner(
+                  text: c.urgentBanner!,
+                  onDismiss: c.dismissUrgentBanner,
+                ),
+              ],
               if (c.loadActive ||
                   c.loading ||
                   c.lastSync == null ||
@@ -206,6 +214,13 @@ class _HomePageState extends State<HomePage> {
                 alerts: alerts,
                 dirColor: _dirColor,
                 narrow: narrow,
+              ),
+              const SizedBox(height: 8),
+              _ApexSoFarPanel(
+                signals: c.apexSignalsSoFar,
+                dirColor: _dirColor,
+                narrow: narrow,
+                onSelectPair: _selectPair,
               ),
               const SizedBox(height: 8),
               Expanded(
@@ -608,10 +623,9 @@ class _DecisionBar extends StatelessWidget {
     required this.total,
     required this.loading,
     required this.error,
-    required this.notificationsOn,
-    required this.soundsOn,
-    required this.onToggleNotify,
-    required this.onToggleSounds,
+    required this.notificationsAllowed,
+    required this.notificationHint,
+    required this.onEnableAlerts,
     required this.onRefresh,
     required this.showInstall,
     required this.installBusy,
@@ -639,10 +653,9 @@ class _DecisionBar extends StatelessWidget {
   final int total;
   final bool loading;
   final String? error;
-  final bool notificationsOn;
-  final bool soundsOn;
-  final ValueChanged<bool> onToggleNotify;
-  final ValueChanged<bool> onToggleSounds;
+  final bool notificationsAllowed;
+  final String? notificationHint;
+  final VoidCallback onEnableAlerts;
   final VoidCallback? onRefresh;
   final bool showInstall;
   final bool installBusy;
@@ -717,6 +730,13 @@ class _DecisionBar extends StatelessWidget {
         ],
         if (error != null)
           Text(error!, style: const TextStyle(color: AppTheme.sell, fontSize: 11)),
+        if (notificationHint != null && !notificationsAllowed) ...[
+          const SizedBox(height: 2),
+          Text(
+            notificationHint!,
+            style: const TextStyle(color: AppTheme.accent, fontSize: 11),
+          ),
+        ],
       ],
     );
 
@@ -746,17 +766,30 @@ class _DecisionBar extends StatelessWidget {
           ),
           const SizedBox(width: 4),
         ],
-        const Text('Sound', style: TextStyle(fontSize: 11, color: AppTheme.muted)),
-        Switch(
-          value: soundsOn,
-          onChanged: onToggleSounds,
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
-        const Text('Alerts', style: TextStyle(fontSize: 11, color: AppTheme.muted)),
-        Switch(
-          value: notificationsOn,
-          onChanged: onToggleNotify,
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        TextButton.icon(
+          onPressed: onEnableAlerts,
+          icon: Icon(
+            notificationsAllowed
+                ? Icons.notifications_active
+                : Icons.notifications_none,
+            size: 16,
+            color: notificationsAllowed ? AppTheme.buy : AppTheme.accent,
+          ),
+          label: Text(
+            notificationsAllowed
+                ? (narrow ? 'ON' : 'Alerts ON')
+                : (narrow ? 'Allow' : 'Allow alerts'),
+          ),
+          style: TextButton.styleFrom(
+            foregroundColor:
+                notificationsAllowed ? AppTheme.buy : AppTheme.accent,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            visualDensity: VisualDensity.compact,
+            textStyle: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 12,
+            ),
+          ),
         ),
         IconButton(
           tooltip: 'Refresh now',
@@ -808,6 +841,198 @@ class _DecisionBar extends StatelessWidget {
   }
 }
 
+class _UrgentBanner extends StatelessWidget {
+  const _UrgentBanner({required this.text, required this.onDismiss});
+
+  final String text;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFF2A1F0A),
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        onTap: onDismiss,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppTheme.accent),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.campaign, color: AppTheme.accent, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  text,
+                  style: const TextStyle(
+                    color: AppTheme.accent,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Dismiss',
+                onPressed: onDismiss,
+                icon: const Icon(Icons.close, size: 16, color: AppTheme.accent),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ApexSoFarPanel extends StatelessWidget {
+  const _ApexSoFarPanel({
+    required this.signals,
+    required this.dirColor,
+    required this.narrow,
+    required this.onSelectPair,
+  });
+
+  final List<ApexSignal> signals;
+  final Color Function(String) dirColor;
+  final bool narrow;
+  final ValueChanged<String> onSelectPair;
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = signals.take(narrow ? 6 : 10).toList();
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: AppTheme.panel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'A+ signals so far · ${signals.length} kept (~48h)',
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+          ),
+          const SizedBox(height: 2),
+          const Text(
+            'Every A+/TAKE the desk has locked while running. Tap a row to inspect.',
+            style: TextStyle(color: AppTheme.muted, fontSize: 11),
+          ),
+          const SizedBox(height: 8),
+          if (shown.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'No A+ yet — they appear here as soon as an A+ lean prints.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 12),
+              ),
+            )
+          else
+            SizedBox(
+              height: narrow ? 120 : 132,
+              child: ListView.separated(
+                itemCount: shown.length,
+                separatorBuilder: (context, index) => const Divider(
+                  height: 1,
+                  color: AppTheme.line,
+                ),
+                itemBuilder: (context, index) {
+                  final signal = shown[index];
+                  final color = dirColor(signal.side);
+                  return InkWell(
+                    onTap: () => onSelectPair(signal.pair),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: narrow ? 64 : 78,
+                            child: Text(
+                              MoneyFormat.clock(signal.at),
+                              style: const TextStyle(
+                                color: AppTheme.muted,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 3,
+                            child: Text(
+                              '${signal.pair} · ${ExnessPairs.label(signal.pair)}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: Text(
+                              signal.source == 'take' ? 'TAKE' : 'A+',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: AppTheme.accent,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: Text(
+                              signal.side.toUpperCase(),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: color,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: Text(
+                              '${signal.confidence}%',
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                color: color,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          if (!narrow) ...[
+                            const SizedBox(width: 8),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                'B ${MoneyFormat.usd(signal.buyUsd)} / S ${MoneyFormat.usd(signal.sellUsd)}',
+                                textAlign: TextAlign.right,
+                                style: const TextStyle(
+                                  color: AppTheme.muted,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _FocusStrip extends StatelessWidget {
   const _FocusStrip({
     required this.alerts,
@@ -834,12 +1059,12 @@ class _FocusStrip extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Best trade setups first · A+/A/B aligned with today focus',
+            'Latest setups now · A+/A/B aligned with today focus',
             style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
           ),
           const SizedBox(height: 2),
           const Text(
-            'Trade A+/A/B only. Skip C/WAIT, battles, and against-focus pairs.',
+            'Live top cards. Trade A+/A/B only — skip C/WAIT, battles, against-focus.',
             style: TextStyle(color: AppTheme.muted, fontSize: 11),
           ),
           const SizedBox(height: 8),

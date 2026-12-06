@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/exness_pairs.dart';
 import '../data/hyperliquid_client.dart';
 import '../models/large_order.dart';
+import '../services/apex_signal_log.dart';
 import '../services/boot_status.dart';
 import '../services/decision_engine.dart';
 import '../services/money_format.dart';
@@ -50,6 +51,7 @@ class ObserverController extends ChangeNotifier {
   final NotificationService _notifications;
   final SoundService _sounds;
   final PairMemoryStore _memory = PairMemoryStore();
+  final ApexSignalLog _apexLog = ApexSignalLog();
 
   final Map<String, LargeOrder> _orders = {};
   final Set<String> _seenIds = {};
@@ -75,6 +77,8 @@ class ObserverController extends ChangeNotifier {
   int coveredPairs = 0;
   bool _wasSetupReady = false;
   String _lastActionAlertKey = '';
+  String? urgentBanner;
+  Timer? _bannerTimer;
 
   String _focusSide = 'Neutral';
   String _focusPair = '';
@@ -108,6 +112,9 @@ class ObserverController extends ChangeNotifier {
   String get focusSide => _focusSide;
   String get focusPair => _focusPair;
   int get focusConfidence => _focusConfidence;
+  List<ApexSignal> get apexSignalsSoFar => _apexLog.items;
+  bool get notificationsAllowed => _notifications.allowed;
+  String? get notificationHint => _notifications.deniedHint;
   String get focusGrade => _focusGrade;
   String get decisionReason => _decisionReason;
   String get instruction => _instruction;
@@ -590,27 +597,146 @@ class ObserverController extends ChangeNotifier {
         ready && (!_wasSetupReady || key != _lastActionAlertKey);
     if (isNewAction) {
       _lastActionAlertKey = key;
-      if (soundsOn) {
-        unawaited(_sounds.playActionAlert(isBuy: _focusSide == 'Buy'));
-      }
-      if (notificationsOn) {
-        _notifications.showAction(
-          side: _focusSide,
-          pair: _focusPair,
-          grade: _focusGrade,
-          confidence: _focusConfidence,
-        );
-      }
+      // Inevitable: always sound + notify on TAKE (ignore user toggles).
+      unawaited(_sounds.playActionAlert(isBuy: _focusSide == 'Buy'));
+      unawaited(_ensureAlertPermission());
+      _notifications.showAction(
+        side: _focusSide,
+        pair: _focusPair,
+        grade: _focusGrade,
+        confidence: _focusConfidence,
+      );
+      _recordApex(
+        pair: _focusPair,
+        side: _focusSide,
+        confidence: _focusConfidence,
+        grade: _focusGrade,
+        source: 'take',
+        notify: false,
+      );
+      _showUrgentBanner(
+        'TAKE $_focusSide · $_focusPair · $_focusGrade ($_focusConfidence%)',
+      );
     }
     if (!ready) _lastActionAlertKey = '';
     _wasSetupReady = ready;
   }
 
+  void _showUrgentBanner(String text) {
+    urgentBanner = text;
+    _bannerTimer?.cancel();
+    _bannerTimer = Timer(const Duration(seconds: 45), () {
+      urgentBanner = null;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void dismissUrgentBanner() {
+    _bannerTimer?.cancel();
+    urgentBanner = null;
+    notifyListeners();
+  }
+
+  Future<void> _ensureAlertPermission() async {
+    notificationsOn = true;
+    soundsOn = true;
+    await _notifications.requestPermission(forcePrompt: true);
+    await _sounds.unlock();
+  }
+
+  Future<void> ensureAlertsInevitable() => _ensureAlertPermission();
+
+  void _recordApex({
+    required String pair,
+    required String side,
+    required int confidence,
+    required String grade,
+    required String source,
+    bool notify = true,
+    double buyUsd = 0,
+    double sellUsd = 0,
+    double dayVolumeUsd = 0,
+  }) {
+    if (pair.isEmpty) return;
+    if (buyUsd <= 0 && sellUsd <= 0) {
+      for (final row in pairStats) {
+        if (row.pair == pair) {
+          buyUsd = row.buyUsd;
+          sellUsd = row.sellUsd;
+          dayVolumeUsd = row.dayVolumeUsd;
+          break;
+        }
+      }
+    }
+    final isNew = _apexLog.record(
+      ApexSignal(
+        pair: pair,
+        side: side,
+        confidence: confidence,
+        grade: grade == 'A+' || source == 'take' ? (grade.isEmpty ? 'A+' : grade) : grade,
+        buyUsd: buyUsd,
+        sellUsd: sellUsd,
+        dayVolumeUsd: dayVolumeUsd,
+        atMs: DateTime.now().millisecondsSinceEpoch,
+        source: source,
+      ),
+    );
+    if (isNew) {
+      unawaited(_apexLog.save());
+      if (notify && grade == 'A+') {
+        unawaited(_ensureAlertPermission());
+        unawaited(_sounds.playAPlusAlert(isBuy: side == 'Buy'));
+        _notifications.showAPlus(
+          side: side,
+          pair: pair,
+          confidence: confidence,
+          buyUsd: buyUsd,
+          sellUsd: sellUsd,
+        );
+        _showUrgentBanner('A+ $side · $pair · $confidence%');
+      }
+      notifyListeners();
+    }
+  }
+
+  void _captureAPlusSetups() {
+    for (final alert in focusAlerts) {
+      if (alert.grade != 'A+') continue;
+      if (alert.direction != 'Buy' && alert.direction != 'Sell') continue;
+      double buy = 0;
+      double sell = 0;
+      double day = alert.dayVolumeUsd;
+      for (final row in pairStats) {
+        if (row.pair == alert.pair) {
+          buy = row.buyUsd;
+          sell = row.sellUsd;
+          day = row.dayVolumeUsd;
+          break;
+        }
+      }
+      _recordApex(
+        pair: alert.pair,
+        side: alert.direction,
+        confidence: alert.confidence,
+        grade: 'A+',
+        source: 'setup',
+        buyUsd: buy,
+        sellUsd: sell,
+        dayVolumeUsd: day,
+      );
+    }
+  }
+
   Future<void> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
     minUsd = prefs.getDouble('minUsd') ?? 50000;
-    notificationsOn = prefs.getBool('notificationsOn') ?? true;
+    // Alerts are inevitable — always on.
+    notificationsOn = true;
     soundsOn = prefs.getBool('soundsOn') ?? true;
+    if (!soundsOn) soundsOn = true;
+    await prefs.setBool('notificationsOn', true);
+    await prefs.setBool('soundsOn', true);
     _focusSide = prefs.getString('focusSide') ?? 'Neutral';
     _focusPair = prefs.getString('focusPair') ?? '';
     _focusSince = prefs.getInt('focusSince') ?? 0;
@@ -623,6 +749,7 @@ class ObserverController extends ChangeNotifier {
       _focusSince = 0;
     }
     await _memory.load();
+    await _apexLog.load();
     notifyListeners();
   }
 
@@ -680,15 +807,17 @@ class ObserverController extends ChangeNotifier {
       minUsd = minimumUsd;
       await prefs.setDouble('minUsd', minUsd);
     }
+    // Notifications stay inevitable; toggle only re-requests permission.
     if (notify != null) {
-      notificationsOn = notify;
-      await prefs.setBool('notificationsOn', notificationsOn);
-      if (notificationsOn) await _notifications.requestPermission();
+      notificationsOn = true;
+      await prefs.setBool('notificationsOn', true);
+      await _notifications.requestPermission(forcePrompt: true);
     }
     if (sounds != null) {
-      soundsOn = sounds;
-      await prefs.setBool('soundsOn', soundsOn);
-      if (soundsOn) await _sounds.unlock();
+      // Critical alerts always sound; toggle only unlocks audio context.
+      soundsOn = true;
+      await prefs.setBool('soundsOn', true);
+      await _sounds.unlock();
     }
     notifyListeners();
   }
@@ -712,18 +841,14 @@ class ObserverController extends ChangeNotifier {
       if (!_refreshing) refresh();
     });
     unawaited(refresh(force: true));
-    if (notificationsOn) {
-      unawaited(_notifications.requestPermission());
-    }
-    if (soundsOn) {
-      unawaited(_sounds.unlock());
-    }
+    unawaited(_ensureAlertPermission());
   }
 
   void stop() {
     watching = false;
     _timer?.cancel();
     _timer = null;
+    _bannerTimer?.cancel();
     _stopLoadTicker();
     notifyListeners();
   }
@@ -814,6 +939,7 @@ class ObserverController extends ChangeNotifier {
       _memory.ingest(active);
       unawaited(_memory.save());
     }
+    _captureAPlusSetups();
   }
 
   Future<void> refresh({bool force = false}) async {
@@ -1067,6 +1193,7 @@ class ObserverController extends ChangeNotifier {
   @override
   void dispose() {
     _timer?.cancel();
+    _bannerTimer?.cancel();
     _stopLoadTicker();
     _client.close();
     super.dispose();

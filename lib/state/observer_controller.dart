@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/exness_pairs.dart';
 import '../data/hyperliquid_client.dart';
 import '../models/large_order.dart';
+import '../services/decision_engine.dart';
 import '../services/money_format.dart';
 import '../services/notification_service.dart';
 
@@ -18,6 +19,8 @@ class FocusAlert {
     required this.dayVolumeUsd,
     required this.flowUsd,
     required this.reason,
+    required this.confidence,
+    required this.grade,
   });
 
   final String pair;
@@ -25,6 +28,8 @@ class FocusAlert {
   final double dayVolumeUsd;
   final double flowUsd;
   final String reason;
+  final int confidence;
+  final String grade;
 }
 
 class ObserverController extends ChangeNotifier {
@@ -34,9 +39,7 @@ class ObserverController extends ChangeNotifier {
   })  : _client = client ?? HyperliquidClient(),
         _notifications = notifications ?? NotificationService();
 
-  /// Keep today's call stable for ~15 minutes unless the other side is clearly stronger.
-  static const _holdMs = 15 * 60 * 1000;
-  static const _flipMargin = 1.35;
+  static const _holdMs = DecisionEngine.holdMs;
 
   final HyperliquidClient _client;
   final NotificationService _notifications;
@@ -68,10 +71,16 @@ class ObserverController extends ChangeNotifier {
   int _focusSince = 0;
   double _focusBuy = 0;
   double _focusSell = 0;
-  Set<String> _focusOrderKeys = {};
+  int _focusConfidence = 0;
+  String _focusGrade = 'WAIT';
+  String _pendingSide = '';
+  int _pendingCount = 0;
 
   String get focusSide => _focusSide;
   String get focusPair => _focusPair;
+  int get focusConfidence => _focusConfidence;
+  String get focusGrade => _focusGrade;
+  bool get focusActionable => DecisionEngine.isActionable(_focusConfidence);
   DateTime? get focusSince =>
       _focusSince > 0 ? DateTime.fromMillisecondsSinceEpoch(_focusSince) : null;
   int get holdMinutes => (_holdMs / 60000).round();
@@ -164,18 +173,41 @@ class ObserverController extends ChangeNotifier {
           direction: 'Neutral',
           dayVolumeUsd: 0,
           flowUsd: 0,
-          reason: 'Waiting',
+          reason: 'Waiting for clear edge',
+          confidence: 0,
+          grade: 'WAIT',
         );
       }).toList();
     }
     return keys.map((pair) {
       final row = byPair[pair];
+      final buy = row?.buyUsd ?? 0;
+      final sell = row?.sellUsd ?? 0;
+      final day = row?.dayVolumeUsd ?? 0;
+      final direction = row?.heldSide ??
+          DecisionEngine.clearSide(buy, sell);
+      final confidence = DecisionEngine.pairConviction(
+        buyUsd: buy,
+        sellUsd: sell,
+        dayVolumeUsd: day,
+        preferSide: _focusSide == 'Neutral' ? null : _focusSide,
+      );
+      final grade = DecisionEngine.gradeFor(confidence);
+      final reason = grade == 'WAIT'
+          ? 'Edge too thin — skip'
+          : direction == 'Buy'
+              ? 'Clear big-buy edge'
+              : direction == 'Sell'
+                  ? 'Clear big-sell edge'
+                  : 'Watch only';
       return FocusAlert(
         pair: pair,
-        direction: row?.heldSide ?? row?.directionLabel ?? 'Neutral',
-        dayVolumeUsd: row?.dayVolumeUsd ?? 0,
+        direction: direction,
+        dayVolumeUsd: day,
         flowUsd: row?.totalFlow ?? 0,
-        reason: 'Big buy / big sell',
+        reason: reason,
+        confidence: confidence,
+        grade: grade,
       );
     }).toList();
   }
@@ -190,7 +222,11 @@ class ObserverController extends ChangeNotifier {
     return active.isEmpty ? null : active.first;
   }
 
-  String get overallDirection => _focusSide;
+  /// Side used for trading badge — Neutral/WAIT unless conviction is strong enough.
+  String get overallDirection => focusActionable ? _focusSide : 'Neutral';
+
+  /// Underlying latched side even when grade is WAIT (for context text).
+  String get latchedSide => _focusSide;
 
   String get situationLine {
     final when = lastSync;
@@ -198,45 +234,49 @@ class ObserverController extends ChangeNotifier {
     final held =
         focusSince == null ? '' : ' · held since ${Moneyish.clock(focusSince!)}';
     if (_focusPair.isEmpty) return 'As of $stamp · scanning Exness books';
-    return 'As of $stamp · Today Focus $_focusSide on $_focusPair$held · '
+    return 'As of $stamp · Grade $_focusGrade ($_focusConfidence%) · '
+        '$_focusSide on $_focusPair$held · '
         'Big buy ${Moneyish.usd(_focusBuy)} / Big sell ${Moneyish.usd(_focusSell)} · '
         'keeps ~$holdMinutes min · $coveredPairs live';
   }
 
   void _updateHeldRank(List<PairVolumeStat> active) {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final fresh = [...active]..sort((a, b) {
-      final aScore = a.dayVolumeUsd + a.totalFlow * 1.5;
-      final bScore = b.dayVolumeUsd + b.totalFlow * 1.5;
-      return bScore.compareTo(aScore);
-    });
+    final prefer = _focusSide == 'Buy' || _focusSide == 'Sell' ? _focusSide : null;
+    final fresh = DecisionEngine.rankForQuality(active, preferSide: prefer);
     final next = fresh.take(8).map((row) => row.pair).toList();
     if (_heldRank.isEmpty) {
       _heldRank = next;
       _heldRankSince = now;
       return;
     }
-    // Keep the same ranking order during the hold window.
     if (now - _heldRankSince < _holdMs) {
-      _heldRank = _heldRank.where((pair) => ExnessPairs.of(pair) != null).toList();
+      _heldRank =
+          _heldRank.where((pair) => ExnessPairs.of(pair) != null).toList();
       for (final pair in next) {
         if (_heldRank.length >= 8) break;
         if (!_heldRank.contains(pair)) _heldRank.add(pair);
       }
       return;
     }
-    // After hold, only replace ranking if the new top clearly dominates.
     final oldTop = _heldRank.take(3).toList();
     final newTop = next.take(3).toList();
     if (oldTop.join('|') == newTop.join('|')) return;
-    double scoreOf(String pair) {
+
+    int scoreOf(String pair) {
       final row = fresh.where((r) => r.pair == pair).firstOrNull;
       if (row == null) return 0;
-      return row.dayVolumeUsd + row.totalFlow * 1.5;
+      return DecisionEngine.pairConviction(
+        buyUsd: row.buyUsd,
+        sellUsd: row.sellUsd,
+        dayVolumeUsd: row.dayVolumeUsd,
+        preferSide: prefer,
+      );
     }
-    final oldScore = oldTop.fold<double>(0, (sum, pair) => sum + scoreOf(pair));
-    final newScore = newTop.fold<double>(0, (sum, pair) => sum + scoreOf(pair));
-    if (newScore > oldScore * _flipMargin || oldScore == 0) {
+
+    final oldScore = oldTop.fold<int>(0, (sum, pair) => sum + scoreOf(pair));
+    final newScore = newTop.fold<int>(0, (sum, pair) => sum + scoreOf(pair));
+    if (newScore > oldScore + 18 || oldScore == 0) {
       _heldRank = next;
       _heldRankSince = now;
     }
@@ -248,30 +288,27 @@ class ObserverController extends ChangeNotifier {
       final buy = row.buyUsd;
       final sell = row.sellUsd;
       if (buy <= 0 && sell <= 0) continue;
-      final clearBuy = buy > sell * _flipMargin;
-      final clearSell = sell > buy * _flipMargin;
-      final raw = clearBuy
-          ? 'Buy'
-          : clearSell
-              ? 'Sell'
-              : buy > sell
-                  ? 'Buy'
-                  : sell > buy
-                      ? 'Sell'
-                      : 'Neutral';
+      // Only latch on clear edges — thin majorities stay Neutral.
+      final raw = DecisionEngine.clearSide(buy, sell);
       final held = _pairSideHold[row.pair];
       final since = _pairSideSince[row.pair] ?? 0;
       if (held == null || held == 'Neutral') {
         if (raw != 'Neutral') {
           _pairSideHold[row.pair] = raw;
           _pairSideSince[row.pair] = now;
+        } else {
+          _pairSideHold[row.pair] = 'Neutral';
         }
         continue;
       }
-      if (raw == held || raw == 'Neutral') continue;
-      final otherStronger =
-          held == 'Buy' ? sell > buy * _flipMargin : buy > sell * _flipMargin;
-      if (otherStronger && now - since >= _holdMs) {
+      if (raw == held) continue;
+      if (raw == 'Neutral') continue;
+      final oppositeClear = DecisionEngine.clearSide(
+        buy,
+        sell,
+        margin: DecisionEngine.flipMargin,
+      );
+      if (oppositeClear == raw && now - since >= _holdMs) {
         _pairSideHold[row.pair] = raw;
         _pairSideSince[row.pair] = now;
       }
@@ -289,65 +326,123 @@ class ObserverController extends ChangeNotifier {
         sell += order.displayUsd;
       }
     }
-    final keys = _orders.keys.toSet();
-    final freshKeys = keys.difference(_focusOrderKeys);
-    final leadPair = _heldRank.isNotEmpty
-        ? _heldRank.first
-        : (ranked.isEmpty ? null : ranked.first.pair);
-    final lead = leadPair == null
+
+    var buyVotes = 0;
+    var sellVotes = 0;
+    for (final row in ranked) {
+      final side = _pairSideHold[row.pair] ??
+          DecisionEngine.clearSide(row.buyUsd, row.sellUsd);
+      if (side == 'Buy') buyVotes += 1;
+      if (side == 'Sell') sellVotes += 1;
+    }
+
+    final rawSide = DecisionEngine.bookSide(
+      buyUsd: buy,
+      sellUsd: sell,
+      buyPairVotes: buyVotes,
+      sellPairVotes: sellVotes,
+    );
+
+    final prefer = rawSide == 'Neutral'
+        ? (_focusSide == 'Buy' || _focusSide == 'Sell' ? _focusSide : null)
+        : rawSide;
+    final quality = DecisionEngine.rankForQuality(ranked, preferSide: prefer);
+    final best = quality.where((row) {
+      final side = _pairSideHold[row.pair] ??
+          DecisionEngine.clearSide(row.buyUsd, row.sellUsd);
+      if (prefer == null) return row.totalFlow > 0;
+      return side == prefer;
+    }).firstOrNull ??
+        quality.firstOrNull;
+
+    final leadSide = best == null
         ? null
-        : ranked.where((row) => row.pair == leadPair).firstOrNull ??
-            (ranked.isEmpty ? null : ranked.first);
-    final rawSide = buy > sell * _flipMargin
-        ? 'Buy'
-        : sell > buy * _flipMargin
-            ? 'Sell'
-            : buy > sell
-                ? 'Buy'
-                : sell > buy
-                    ? 'Sell'
-                    : 'Neutral';
+        : (_pairSideHold[best.pair] ??
+            DecisionEngine.clearSide(best.buyUsd, best.sellUsd));
+    final livePairs = buyVotes + sellVotes;
+    final agreePairs = rawSide == 'Buy'
+        ? buyVotes
+        : rawSide == 'Sell'
+            ? sellVotes
+            : 0;
+
+    // Confidence tracks the live clear edge only — faded books become WAIT.
+    final confidence = DecisionEngine.overallConfidence(
+      buyUsd: buy,
+      sellUsd: sell,
+      side: rawSide,
+      leadSide: leadSide,
+      agreePairs: agreePairs,
+      livePairs: livePairs == 0 ? 1 : livePairs,
+    );
+    _focusConfidence = confidence;
+    _focusGrade = DecisionEngine.gradeFor(confidence);
+    _focusBuy = buy;
+    _focusSell = sell;
 
     if (_focusSide == 'Neutral' || _focusPair.isEmpty) {
-      if (rawSide != 'Neutral' && lead != null) {
+      if (rawSide != 'Neutral' &&
+          best != null &&
+          DecisionEngine.isActionable(confidence)) {
         _focusSide = rawSide;
-        _focusPair = lead.pair;
+        _focusPair = best.pair;
         _focusSince = now;
+        _pendingSide = '';
+        _pendingCount = 0;
       }
-      _focusBuy = buy;
-      _focusSell = sell;
-      _focusOrderKeys = keys;
       return;
     }
 
-    // Keep the same focus pair through the hold window.
-    if (lead != null &&
-        lead.pair != _focusPair &&
+    // Upgrade focus pair only after hold + clearly better same-side quality.
+    if (best != null &&
+        best.pair != _focusPair &&
         now - _focusSince >= _holdMs) {
       final current = ranked.where((r) => r.pair == _focusPair).firstOrNull;
-      final currentScore =
-          (current?.dayVolumeUsd ?? 0) + (current?.totalFlow ?? 0) * 1.5;
-      final leadScore = lead.dayVolumeUsd + lead.totalFlow * 1.5;
-      if (leadScore > currentScore * _flipMargin) {
-        _focusPair = lead.pair;
+      final currentScore = current == null
+          ? 0
+          : DecisionEngine.pairConviction(
+              buyUsd: current.buyUsd,
+              sellUsd: current.sellUsd,
+              dayVolumeUsd: current.dayVolumeUsd,
+              preferSide: _focusSide,
+            );
+      final bestScore = DecisionEngine.pairConviction(
+        buyUsd: best.buyUsd,
+        sellUsd: best.sellUsd,
+        dayVolumeUsd: best.dayVolumeUsd,
+        preferSide: _focusSide,
+      );
+      if (bestScore >= currentScore + 12) {
+        _focusPair = best.pair;
         _focusSince = now;
       }
     }
 
     final opposite = _focusSide == 'Buy' ? 'Sell' : 'Buy';
-    final oppositeUsd = opposite == 'Buy' ? buy : sell;
-    final currentUsd = _focusSide == 'Buy' ? buy : sell;
-    final canFlip = freshKeys.isNotEmpty &&
-        oppositeUsd > currentUsd * _flipMargin &&
-        now - _focusSince >= _holdMs;
-    if (canFlip) {
-      _focusSide = opposite;
-      _focusSince = now;
+    final oppositeClear = DecisionEngine.clearSide(
+      buy,
+      sell,
+      margin: DecisionEngine.flipMargin,
+    );
+    final heldLongEnough = now - _focusSince >= _holdMs;
+    if (oppositeClear == opposite && heldLongEnough) {
+      if (_pendingSide == opposite) {
+        _pendingCount += 1;
+      } else {
+        _pendingSide = opposite;
+        _pendingCount = 1;
+      }
+      if (_pendingCount >= DecisionEngine.flipConfirmsNeeded) {
+        _focusSide = opposite;
+        _focusSince = now;
+        _pendingSide = '';
+        _pendingCount = 0;
+        if (best != null) _focusPair = best.pair;
+      }
+    } else {
+      _pendingSide = '';
+      _pendingCount = 0;
     }
-
-    _focusBuy = buy;
-    _focusSell = sell;
-    _focusOrderKeys = keys;
   }
 
   Future<void> loadSettings() async {
@@ -501,7 +596,7 @@ class ObserverController extends ChangeNotifier {
 
   String _buildViewFingerprint() {
     final buf = StringBuffer()
-      ..write('$_focusSide|$_focusPair|')
+      ..write('$_focusSide|$_focusPair|$_focusGrade|$_focusConfidence|')
       ..write('${_heldRank.join(",")}|')
       ..write('$coveredPairs|')
       ..write('${Moneyish.usd(_focusBuy)}|${Moneyish.usd(_focusSell)}|');

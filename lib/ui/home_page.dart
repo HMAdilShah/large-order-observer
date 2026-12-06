@@ -90,6 +90,10 @@ class _HomePageState extends State<HomePage> {
               _DecisionBar(
                 direction: direction,
                 directionColor: directionColor,
+                grade: c.focusGrade,
+                confidence: c.focusConfidence,
+                actionable: c.focusActionable,
+                latchedSide: c.latchedSide,
                 asOf: asOf,
                 heldSince: held,
                 holdMinutes: c.holdMinutes,
@@ -156,6 +160,10 @@ class _DecisionBar extends StatelessWidget {
   const _DecisionBar({
     required this.direction,
     required this.directionColor,
+    required this.grade,
+    required this.confidence,
+    required this.actionable,
+    required this.latchedSide,
     required this.asOf,
     required this.heldSince,
     required this.holdMinutes,
@@ -175,6 +183,10 @@ class _DecisionBar extends StatelessWidget {
 
   final String direction;
   final Color directionColor;
+  final String grade;
+  final int confidence;
+  final bool actionable;
+  final String latchedSide;
   final String asOf;
   final String? heldSince;
   final int holdMinutes;
@@ -193,6 +205,9 @@ class _DecisionBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final badgeLabel = actionable
+        ? 'TAKE ${direction.toUpperCase()}'
+        : 'WAIT · $grade';
     final badge = Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
@@ -201,11 +216,11 @@ class _DecisionBar extends StatelessWidget {
         border: Border.all(color: directionColor),
       ),
       child: Text(
-        'FOCUS ${direction.toUpperCase()}',
+        badgeLabel,
         style: TextStyle(
           color: directionColor,
           fontWeight: FontWeight.w900,
-          fontSize: narrow ? 16 : 18,
+          fontSize: narrow ? 15 : 18,
           letterSpacing: 0.4,
         ),
       ),
@@ -215,7 +230,7 @@ class _DecisionBar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'As of $asOf · screen stays still until numbers change'
+          'Grade $grade · $confidence% conviction · as of $asOf'
           '${heldSince == null ? '' : ' · held since $heldSince'}',
           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
         ),
@@ -223,17 +238,20 @@ class _DecisionBar extends StatelessWidget {
         Text(
           top == null
               ? 'Waiting for live books'
-                  : 'Trade ${top!.pair} (${ExnessPairs.label(top!.pair)}) · '
-                  '${ExnessPairs.groupOf(top!.pair)} · '
-                  'Today ${MoneyFormat.usd(top!.dayVolumeUsd)} · '
-                  'Big buy ${MoneyFormat.usd(top!.buyUsd)} / '
-                  'Big sell ${MoneyFormat.usd(top!.sellUsd)} · '
-                  '$covered/$total pairs',
+              : actionable
+                  ? 'Follow ${top!.pair} (${ExnessPairs.label(top!.pair)}) · '
+                      '${ExnessPairs.groupOf(top!.pair)} · '
+                      'Today ${MoneyFormat.usd(top!.dayVolumeUsd)} · '
+                      'Big buy ${MoneyFormat.usd(top!.buyUsd)} / '
+                      'Big sell ${MoneyFormat.usd(top!.sellUsd)}'
+                  : 'No trade yet — edge not clear enough'
+                      '${latchedSide == 'Neutral' ? '' : ' (watching $latchedSide)'}. '
+                      'Need stronger big-buy/big-sell agreement.',
           style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.25),
         ),
         const SizedBox(height: 2),
         Text(
-          'Today direction holds ~$holdMinutes min. Flips only if the other side is clearly stronger (~35%+).',
+          'Only follow grade A/B. Holds ~$holdMinutes min. Flip needs ~65% clearer opposite side, twice.',
           style: const TextStyle(color: AppTheme.accent, fontSize: 11),
         ),
         if (error != null)
@@ -349,12 +367,12 @@ class _FocusStrip extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Top pairs to watch · ranking stays fixed ~15 min',
+            'Best-quality pairs · ranked by clear edge, not raw volume churn',
             style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
           ),
           const SizedBox(height: 2),
           const Text(
-            'Big buy / big sell = money waiting on that side right now.',
+            'Prefer grade A/B. Skip WAIT. Big buy/sell = money waiting on that side.',
             style: TextStyle(color: AppTheme.muted, fontSize: 11),
           ),
           const SizedBox(height: 8),
@@ -432,7 +450,7 @@ class _FocusCard extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Text(
-                alert.direction.toUpperCase(),
+                '${alert.grade} · ${alert.direction.toUpperCase()}',
                 style: TextStyle(
                   color: color,
                   fontWeight: FontWeight.w900,
@@ -442,6 +460,16 @@ class _FocusCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 6),
+          Text(
+            '${alert.confidence}% · ${alert.reason}',
+            softWrap: true,
+            style: TextStyle(
+              color: alert.grade == 'WAIT' ? AppTheme.muted : color,
+              fontSize: 12,
+              height: 1.35,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
           Text(
             'Today volume  ${MoneyFormat.usd(alert.dayVolumeUsd)}',
             softWrap: true,
@@ -479,7 +507,7 @@ class _PairBoard extends StatelessWidget {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                'All Exness pairs · direction holds ~15 min (clearer edge only flips)',
+                'All Exness pairs · DIR only on clear edge · holds ~20 min',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
               ),
             ),

@@ -140,6 +140,63 @@
       var boot = document.getElementById('loo-boot');
       if (boot) boot.classList.add('hidden');
     };
+    window.looBaseTitle = document.title || 'Exness Large Order Observer';
+    window.looTitleFlashTimer = null;
+    window.looNotify = function (title, body, tag, urgent) {
+      try {
+        if (!('Notification' in window)) return false;
+        if (Notification.permission !== 'granted') return false;
+        var opts = {
+          body: body || '',
+          tag: tag || ('loo-' + Date.now()),
+          icon: 'icons/Icon-192.png',
+          badge: 'icons/Icon-192.png',
+          renotify: true,
+          requireInteraction: !!urgent,
+          silent: false
+        };
+        var n = new Notification(title || 'Large Orders', opts);
+        if (urgent) {
+          try { n.onclick = function () { window.focus(); n.close(); }; } catch (_) {}
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
+    window.looFlashTitle = function (text, seconds) {
+      try {
+        if (window.looTitleFlashTimer) {
+          clearInterval(window.looTitleFlashTimer);
+          window.looTitleFlashTimer = null;
+        }
+        var msg = text || 'ALERT';
+        var secs = Math.max(8, seconds || 20);
+        var end = Date.now() + secs * 1000;
+        var flip = false;
+        document.title = '🚨 ' + msg;
+        window.looTitleFlashTimer = setInterval(function () {
+          if (Date.now() > end) {
+            clearInterval(window.looTitleFlashTimer);
+            window.looTitleFlashTimer = null;
+            document.title = window.looBaseTitle;
+            return;
+          }
+          flip = !flip;
+          document.title = flip ? ('🚨 ' + msg) : window.looBaseTitle;
+        }, 900);
+      } catch (_) {}
+    };
+    window.looRequestNotifyPermission = async function () {
+      try {
+        if (!('Notification' in window)) return 'denied';
+        if (Notification.permission === 'granted') return 'granted';
+        if (Notification.permission === 'denied') return 'denied';
+        return await Notification.requestPermission();
+      } catch (_) {
+        return 'denied';
+      }
+    };
     // Clear stale service workers that can freeze an old black build.
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.getRegistrations().then(function (regs) {

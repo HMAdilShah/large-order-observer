@@ -130,7 +130,7 @@ class HyperliquidClient {
   Future<List<LargeOrder>> fetchBookWalls(
     List<MarketCoin> markets, {
     double minUsd = 50000,
-    int maxMarkets = 80,
+    int maxMarkets = 250,
   }) async {
     // Prefer one coin per Exness pair so coverage is wide, then fill by volume.
     final picked = <MarketCoin>[];
@@ -310,7 +310,11 @@ class HyperliquidClient {
       });
 
     final parts = await Future.wait([
-      fetchBookWalls(markets, minUsd: minUsd, maxMarkets: 80),
+      fetchBookWalls(
+        markets,
+        minUsd: minUsd,
+        maxMarkets: ExnessPairs.allPairs.length + 40,
+      ),
       fetchSilentWhaleOrders(minUsd: minUsd),
     ]);
     final walls = parts[0];

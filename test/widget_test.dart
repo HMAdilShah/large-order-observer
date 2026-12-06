@@ -10,8 +10,12 @@ void main() {
     expect(ExnessPairs.of('USTECH'), 'USTEC');
     expect(ExnessPairs.of('USA100'), 'USTEC');
     expect(ExnessPairs.of('BRENTOIL'), 'UKOIL');
+    expect(ExnessPairs.of('ALUMINIUM'), 'XALUSD');
+    expect(ExnessPairs.of('DE40'), 'DE30');
     expect(ExnessPairs.of('NVDA'), 'NVDA');
+    expect(ExnessPairs.of('AVGO'), 'AVGO');
     expect(ExnessPairs.of('EURUSD'), 'EURUSD');
+    expect(ExnessPairs.of('USDMXN'), 'USDMXN');
 
     expect(ExnessPairs.of('BTC'), isNull);
     expect(ExnessPairs.of('ETH'), isNull);
@@ -25,5 +29,11 @@ void main() {
     expect(ExnessPairs.allPairs.contains('BTCUSD'), isFalse);
     expect(ExnessPairs.allPairs, contains('XAUUSD'));
     expect(ExnessPairs.allPairs, contains('EURUSD'));
+    expect(ExnessPairs.allPairs, contains('XALUSD'));
+    expect(ExnessPairs.allPairs, contains('DE30'));
+    expect(ExnessPairs.allPairs, contains('USDMXN'));
+    expect(ExnessPairs.allPairs, contains('AAPL'));
+    expect(ExnessPairs.allPairs.toSet().length, ExnessPairs.allPairs.length);
+    expect(ExnessPairs.allPairs.length, greaterThanOrEqualTo(200));
   });
 }

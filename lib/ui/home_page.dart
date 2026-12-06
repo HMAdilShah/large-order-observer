@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../data/exness_pairs.dart';
 import '../models/large_order.dart';
+import '../services/boot_status.dart';
 import '../services/install_app_service.dart';
 import '../services/money_format.dart';
 import '../state/observer_controller.dart';
@@ -25,9 +26,16 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _install = InstallAppService()..addListener(_onChange);
+    try {
+      _install = InstallAppService()..addListener(_onChange);
+    } catch (_) {
+      _install = InstallAppService();
+    }
     c.addListener(_onChange);
     c.loadSettings().then((_) => c.start());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      BootStatus.hideSplash();
+    });
   }
 
   void _onChange() {
@@ -115,17 +123,26 @@ class _HomePageState extends State<HomePage> {
                   await c.saveSettings(notify: v);
                 },
                 onToggleSounds: (v) => c.saveSettings(sounds: v),
-                onRefresh: c.loading
-                    ? null
-                    : () async {
-                        await c.unlockAudio();
-                        await c.refresh(force: true);
-                      },
+                onRefresh: () async {
+                  await c.unlockAudio();
+                  await c.refresh(force: true);
+                },
                 showInstall: _install.showInstallAction,
                 installBusy: _install.busy,
                 onInstall: _onInstallApp,
                 narrow: narrow,
               ),
+              if (c.loadActive || c.loadStep == 'Ready' || c.error != null) ...[
+                const SizedBox(height: 8),
+                _LoadStatusBar(
+                  step: c.loadStep,
+                  detail: c.loadDetail,
+                  percent: c.loadPercent,
+                  elapsedSec: c.loadElapsedSec,
+                  etaSec: c.loadEtaSec,
+                  active: c.loadActive,
+                ),
+              ],
               const SizedBox(height: 8),
               _FocusStrip(
                 alerts: alerts,
@@ -167,6 +184,66 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _LoadStatusBar extends StatelessWidget {
+  const _LoadStatusBar({
+    required this.step,
+    required this.detail,
+    required this.percent,
+    required this.elapsedSec,
+    required this.etaSec,
+    required this.active,
+  });
+
+  final String step;
+  final String detail;
+  final double percent;
+  final int elapsedSec;
+  final int etaSec;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final etaText = !active
+        ? 'Done'
+        : etaSec <= 0
+            ? 'finishing…'
+            : '~${etaSec}s left';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: AppTheme.panel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '$step · elapsed ${elapsedSec}s · $etaText',
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            detail,
+            style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.3),
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(99),
+            child: LinearProgressIndicator(
+              value: active ? (percent / 100).clamp(0.04, 1.0) : 1,
+              minHeight: 7,
+              backgroundColor: AppTheme.line,
+              color: AppTheme.accent,
+            ),
+          ),
+        ],
       ),
     );
   }

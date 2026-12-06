@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/exness_pairs.dart';
 import '../data/hyperliquid_client.dart';
 import '../models/large_order.dart';
+import '../services/boot_status.dart';
 import '../services/decision_engine.dart';
 import '../services/money_format.dart';
 import '../services/notification_service.dart';
@@ -89,6 +90,14 @@ class ObserverController extends ChangeNotifier {
   String _decisionReason = 'Connecting to markets…';
   String _instruction = 'Connecting to markets…';
   List<MarketCoin> _markets = [];
+  String loadStep = 'Starting';
+  String loadDetail = 'Preparing desk…';
+  double loadPercent = 0;
+  int loadEtaSec = 20;
+  int loadElapsedSec = 0;
+  bool loadActive = false;
+  DateTime? _loadStartedAt;
+  Timer? _loadTicker;
   int _topAgree = 0;
   int _groupAgree = 0;
   int _sessionQuality = 0;
@@ -634,16 +643,65 @@ class ObserverController extends ChangeNotifier {
     if (soundsOn) await _sounds.unlock();
     _instruction = 'Connecting to markets…';
     notifyListeners();
-    await refresh(force: true);
+    BootStatus.hideSplash();
     _timer?.cancel();
-    // Quiet background poll — UI only repaints when displayed values change.
-    _timer = Timer.periodic(const Duration(seconds: 10), (_) => refresh());
+    // Poller starts immediately so a slow first load cannot freeze the desk.
+    _timer = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (!_refreshing) refresh();
+    });
+    unawaited(refresh(force: true));
   }
 
   void stop() {
     watching = false;
     _timer?.cancel();
     _timer = null;
+    _stopLoadTicker();
+    notifyListeners();
+  }
+
+  void _startLoadTicker({required int plannedSec}) {
+    _loadStartedAt = DateTime.now();
+    loadActive = true;
+    loadElapsedSec = 0;
+    loadEtaSec = plannedSec;
+    _loadTicker?.cancel();
+    _loadTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      final started = _loadStartedAt;
+      if (started == null) return;
+      loadElapsedSec = DateTime.now().difference(started).inSeconds;
+      loadEtaSec = (plannedSec - loadElapsedSec).clamp(0, plannedSec);
+      BootStatus.set(
+        step: loadStep,
+        detail: '$loadDetail · elapsed ${loadElapsedSec}s',
+        percent: loadPercent,
+        etaSec: loadEtaSec.toDouble(),
+      );
+      notifyListeners();
+    });
+  }
+
+  void _stopLoadTicker() {
+    _loadTicker?.cancel();
+    _loadTicker = null;
+    loadActive = false;
+    loadEtaSec = 0;
+  }
+
+  void _setProgress(String step, String detail, double percent) {
+    loadStep = step;
+    loadDetail = detail;
+    loadPercent = percent.clamp(0, 100);
+    final started = _loadStartedAt;
+    if (started != null) {
+      loadElapsedSec = DateTime.now().difference(started).inSeconds;
+    }
+    BootStatus.set(
+      step: step,
+      detail: '$detail · elapsed ${loadElapsedSec}s',
+      percent: loadPercent,
+      etaSec: loadEtaSec.toDouble(),
+    );
     notifyListeners();
   }
 
@@ -693,59 +751,107 @@ class ObserverController extends ChangeNotifier {
     if (showSpinner) {
       loading = true;
       error = null;
-      if (!_primed) {
-        _instruction = 'Loading Exness pair volumes…';
-        _decisionReason = 'Loading volumes';
-      }
+      _instruction = 'Loading Exness pair volumes…';
+      _decisionReason = 'Loading volumes';
+      _startLoadTicker(plannedSec: 25);
+      _setProgress('Loading volumes', 'Fetching Exness market catalog', 4);
       notifyListeners();
     }
     try {
-      // Phase 1: volumes for all Exness pairs — desk becomes usable immediately.
-      final marketSnap = await _client.fetchMarketSnapshot();
-      _markets = marketSnap.markets;
+      // Phase 1a: priority dexes only for a fast first paint.
+      final fastSnap = await _client
+          .fetchMarketSnapshot(
+            priorityOnly: true,
+            onProgress: (detail, pct) =>
+                _setProgress('Loading volumes', detail, pct),
+          )
+          .timeout(const Duration(seconds: 12));
+      _markets = fastSnap.markets;
       _applySnapshot(
-        volumes: marketSnap.volumes,
+        volumes: fastSnap.volumes,
         orders: const <LargeOrder>[],
         replaceOrders: false,
       );
-      if (_orders.isEmpty) {
-        _instruction = 'Volumes live · scanning big buy/sell books…';
-        _decisionReason = 'Scanning books';
-      }
-      loading = false;
       _primed = true;
+      loading = false;
       error = null;
+      _instruction = 'Volumes live · scanning big buy/sell books…';
+      _decisionReason = 'Scanning books';
+      _setProgress(
+        'Scanning books',
+        '$coveredPairs live pairs · fetching large orders',
+        38,
+      );
       _viewFingerprint = _buildViewFingerprint();
       notifyListeners();
+      BootStatus.hideSplash();
 
-      // Phase 2: liquid books only (capped) so first load cannot hang.
-      final orders = await _client.fetchOrderSnapshot(
-        _markets,
-        minUsd: minUsd,
-        maxMarkets: HyperliquidClient.defaultWallMarkets,
+      // Phase 1b: remaining catalogs in background (non-blocking for books).
+      unawaited(_expandCatalogInBackground());
+
+      // Phase 2: capped liquid books with hard deadline.
+      List<LargeOrder> orders = const [];
+      try {
+        orders = await _client
+            .fetchOrderSnapshot(
+              _markets.isEmpty ? fastSnap.markets : _markets,
+              minUsd: minUsd,
+              maxMarkets: HyperliquidClient.defaultWallMarkets,
+              onProgress: (detail, pct) =>
+                  _setProgress('Scanning books', detail, pct),
+            )
+            .timeout(const Duration(seconds: 20));
+      } on TimeoutException {
+        _setProgress(
+          'Partial data',
+          'Book scan timed out · showing volumes now',
+          90,
+        );
+      }
+
+      _applySnapshot(
+        volumes: _marketVolumes.isEmpty ? fastSnap.volumes : _marketVolumes,
+        orders: orders,
       );
-      _applySnapshot(volumes: marketSnap.volumes, orders: orders);
       await _persistFocus();
       error = null;
+      _setProgress(
+        'Ready',
+        '$coveredPairs/${ExnessPairs.allPairs.length} pairs · ${_orders.length} large orders',
+        100,
+      );
+      _instruction = focusActionable
+          ? _instruction
+          : (_decisionReason.isEmpty
+              ? 'Desk ready · waiting for a clear TAKE setup'
+              : DecisionEngine.buildInstruction(
+                  actionable: false,
+                  side: 'Neutral',
+                  pair: null,
+                  grade: _focusGrade,
+                  reason: _decisionReason,
+                ));
 
       final fingerprint = _buildViewFingerprint();
       final changed = force || fingerprint != _viewFingerprint;
       if (changed) {
         _viewFingerprint = fingerprint;
         notifyListeners();
+      } else {
+        notifyListeners();
       }
     } catch (err) {
-      error = 'Could not refresh market feed';
-      if (_instruction.startsWith('Connecting') ||
-          _instruction.startsWith('Loading') ||
-          _instruction.startsWith('Volumes live')) {
-        _instruction = 'Feed error — tap refresh to retry';
-      }
+      error = 'Could not refresh market feed · ${err.runtimeType}';
+      _instruction = 'Feed error — tap refresh to retry';
+      _setProgress('Error', '$error', loadPercent);
       loading = false;
+      BootStatus.hideSplash();
       notifyListeners();
     } finally {
       _refreshing = false;
       loading = false;
+      _stopLoadTicker();
+      notifyListeners();
     }
   }
 
@@ -873,9 +979,23 @@ class ObserverController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _expandCatalogInBackground() async {
+    try {
+      final full = await _client.fetchMarketSnapshot(priorityOnly: false);
+      _markets = full.markets;
+      _applySnapshot(
+        volumes: full.volumes,
+        orders: _orders.values,
+        replaceOrders: true,
+      );
+      notifyListeners();
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     _timer?.cancel();
+    _stopLoadTicker();
     _client.close();
     super.dispose();
   }

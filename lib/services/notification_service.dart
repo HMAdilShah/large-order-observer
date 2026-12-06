@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 
 import 'package:flutter/foundation.dart';
 import 'package:web/web.dart' as web;
@@ -26,19 +27,27 @@ class NotificationService {
       if (permission == 'denied') {
         _allowed = false;
         _lastDeniedHint =
-            'Browser blocked alerts — enable Notifications for this site in the address bar.';
+            'Browser blocked alerts — click the lock icon → allow Notifications.';
         return false;
       }
-      // 'default' — ask (short timeout so desk never hangs).
       if (!forcePrompt && permission != 'default') {
         _allowed = false;
         return false;
       }
-      final result = await web.Notification
-          .requestPermission()
-          .toDart
-          .timeout(const Duration(seconds: 6));
-      _allowed = result.toDart == 'granted';
+      // Prefer JS bridge — more reliable with user-gesture timing on web.
+      try {
+        final raw = globalContext.callMethod('looRequestNotifyPermission'.toJS);
+        final status = raw == null
+            ? 'denied'
+            : '${await (raw as JSPromise).toDart}';
+        _allowed = status == 'granted';
+      } catch (_) {
+        final result = await web.Notification
+            .requestPermission()
+            .toDart
+            .timeout(const Duration(seconds: 6));
+        _allowed = result.toDart == 'granted';
+      }
       if (!_allowed) {
         _lastDeniedHint =
             'Allow notifications when prompted — A+/TAKE alerts need them.';
@@ -58,8 +67,9 @@ class NotificationService {
       title: '${order.pair} ${order.isBuy ? 'BUY' : 'SELL'}',
       body:
           '${MoneyFormat.usd(order.displayUsd)} · ${MoneyFormat.price(order.price)} · ${order.exchange}',
-      tag: order.id,
+      tag: 'order-${order.id}',
       urgent: false,
+      flashTitle: false,
     );
   }
 
@@ -69,11 +79,13 @@ class NotificationService {
     required String grade,
     required int confidence,
   }) {
+    final stamp = DateTime.now().millisecondsSinceEpoch;
     _push(
       title: 'TAKE $side · $pair',
-      body: 'Grade $grade · $confidence% conviction · action to do now',
-      tag: 'take-$side-$pair-${DateTime.now().millisecondsSinceEpoch ~/ 60000}',
+      body: 'Grade $grade · $confidence% · do this now',
+      tag: 'take-$pair-$side-$stamp',
       urgent: true,
+      flashTitle: true,
     );
   }
 
@@ -83,14 +95,28 @@ class NotificationService {
     required int confidence,
     required double buyUsd,
     required double sellUsd,
+    String grade = 'A+',
   }) {
+    final stamp = DateTime.now().millisecondsSinceEpoch;
     _push(
-      title: 'A+ $side · $pair',
+      title: '$grade $side · $pair',
       body:
           '$confidence% · buy ${MoneyFormat.usd(buyUsd)} / sell ${MoneyFormat.usd(sellUsd)}',
-      tag: 'aplus-$pair-$side-${DateTime.now().millisecondsSinceEpoch ~/ 600000}',
+      tag: 'apex-$pair-$side-$stamp',
       urgent: true,
+      flashTitle: true,
     );
+  }
+
+  void flashTitle(String text, {int seconds = 24}) {
+    if (!kIsWeb) return;
+    try {
+      globalContext.callMethod(
+        'looFlashTitle'.toJS,
+        text.toJS,
+        seconds.toJS,
+      );
+    } catch (_) {}
   }
 
   void _push({
@@ -98,31 +124,45 @@ class NotificationService {
     required String body,
     required String tag,
     required bool urgent,
+    required bool flashTitle,
   }) {
     if (!kIsWeb) return;
-    // Re-check live permission in case user granted mid-session.
     try {
       if (web.Notification.permission == 'granted') {
         _allowed = true;
       }
     } catch (_) {}
-    if (!_allowed) return;
+
+    var sent = false;
     try {
-      web.Notification(
-        title,
-        web.NotificationOptions(
-          body: body,
-          tag: tag,
-          requireInteraction: urgent,
-        ),
+      final result = globalContext.callMethod(
+        'looNotify'.toJS,
+        title.toJS,
+        body.toJS,
+        tag.toJS,
+        urgent.toJS,
       );
+      sent = result.dartify() == true;
     } catch (_) {
+      sent = false;
+    }
+
+    if (!sent && _allowed) {
       try {
         web.Notification(
           title,
-          web.NotificationOptions(body: body, tag: tag),
+          web.NotificationOptions(
+            body: body,
+            tag: tag,
+            requireInteraction: urgent,
+          ),
         );
+        sent = true;
       } catch (_) {}
+    }
+
+    if (flashTitle && urgent) {
+      this.flashTitle(title, seconds: 30);
     }
   }
 }

@@ -65,7 +65,7 @@ class ApexSignalLog {
 
   static const prefsKey = 'apexSignalsV1';
   static const retentionMs = 48 * 60 * 60 * 1000;
-  static const dedupeMs = 25 * 60 * 1000;
+  static const dedupeMs = 12 * 60 * 1000;
   static const maxItems = 48;
 
   final List<ApexSignal> _items = [];
@@ -76,7 +76,11 @@ class ApexSignalLog {
   /// Returns true when a brand-new A+ alert should fire.
   bool record(ApexSignal signal) {
     if (ExnessPairs.allPairs.contains(signal.pair) == false) return false;
-    if (signal.grade != 'A+' && signal.source != 'take') return false;
+    if (signal.grade != 'A+' &&
+        signal.grade != 'A' &&
+        signal.source != 'take') {
+      return false;
+    }
     if (signal.side != 'Buy' && signal.side != 'Sell') return false;
 
     final cutoff = DateTime.now().millisecondsSinceEpoch - retentionMs;

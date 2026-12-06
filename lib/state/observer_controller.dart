@@ -36,6 +36,32 @@ class FocusAlert {
   final String grade;
 }
 
+class LiveAlert {
+  const LiveAlert({
+    required this.id,
+    required this.title,
+    required this.detail,
+    required this.side,
+    required this.pair,
+    required this.grade,
+    required this.confidence,
+    required this.at,
+    required this.kind,
+  });
+
+  final String id;
+  final String title;
+  final String detail;
+  final String side;
+  final String pair;
+  final String grade;
+  final int confidence;
+  final DateTime at;
+  final String kind; // take | apex
+
+  bool get isTake => kind == 'take';
+}
+
 class ObserverController extends ChangeNotifier {
   ObserverController({
     HyperliquidClient? client,
@@ -79,6 +105,10 @@ class ObserverController extends ChangeNotifier {
   String _lastActionAlertKey = '';
   String? urgentBanner;
   Timer? _bannerTimer;
+  Timer? _nagTimer;
+  final List<LiveAlert> _liveAlerts = [];
+  final Map<String, int> _lastNotifyMs = {};
+  final Map<String, int> _lastNotifyConf = {};
 
   String _focusSide = 'Neutral';
   String _focusPair = '';
@@ -113,8 +143,10 @@ class ObserverController extends ChangeNotifier {
   String get focusPair => _focusPair;
   int get focusConfidence => _focusConfidence;
   List<ApexSignal> get apexSignalsSoFar => _apexLog.items;
+  List<LiveAlert> get liveAlerts => List.unmodifiable(_liveAlerts);
   bool get notificationsAllowed => _notifications.allowed;
   String? get notificationHint => _notifications.deniedHint;
+  int get unreadAlertCount => _liveAlerts.length;
   String get focusGrade => _focusGrade;
   String get decisionReason => _decisionReason;
   String get instruction => _instruction;
@@ -597,15 +629,7 @@ class ObserverController extends ChangeNotifier {
         ready && (!_wasSetupReady || key != _lastActionAlertKey);
     if (isNewAction) {
       _lastActionAlertKey = key;
-      // Inevitable: always sound + notify on TAKE (ignore user toggles).
-      unawaited(_sounds.playActionAlert(isBuy: _focusSide == 'Buy'));
-      unawaited(_ensureAlertPermission());
-      _notifications.showAction(
-        side: _focusSide,
-        pair: _focusPair,
-        grade: _focusGrade,
-        confidence: _focusConfidence,
-      );
+      unawaited(_fireTakeAlert());
       _recordApex(
         pair: _focusPair,
         side: _focusSide,
@@ -614,28 +638,138 @@ class ObserverController extends ChangeNotifier {
         source: 'take',
         notify: false,
       );
-      _showUrgentBanner(
-        'TAKE $_focusSide · $_focusPair · $_focusGrade ($_focusConfidence%)',
-      );
     }
-    if (!ready) _lastActionAlertKey = '';
+    if (!ready) {
+      _lastActionAlertKey = '';
+      _stopNagIfIdle();
+    } else {
+      _armNagTimer();
+    }
     _wasSetupReady = ready;
   }
 
-  void _showUrgentBanner(String text) {
-    urgentBanner = text;
+  Future<void> _fireTakeAlert() async {
+    await _ensureAlertPermission();
+    unawaited(_sounds.playActionAlert(isBuy: _focusSide == 'Buy'));
+    _notifications.showAction(
+      side: _focusSide,
+      pair: _focusPair,
+      grade: _focusGrade,
+      confidence: _focusConfidence,
+    );
+    _pushLiveAlert(
+      LiveAlert(
+        id: 'take-$_focusPair-$_focusSide-${DateTime.now().millisecondsSinceEpoch}',
+        title: 'TAKE $_focusSide · $_focusPair',
+        detail: '$_focusGrade · $_focusConfidence% · do this now',
+        side: _focusSide,
+        pair: _focusPair,
+        grade: _focusGrade,
+        confidence: _focusConfidence,
+        at: DateTime.now(),
+        kind: 'take',
+      ),
+    );
+    _markNotified('take|$_focusPair|$_focusSide', _focusConfidence);
+  }
+
+  void _pushLiveAlert(LiveAlert alert) {
+    _liveAlerts.removeWhere(
+      (a) => a.pair == alert.pair && a.side == alert.side && a.kind == alert.kind,
+    );
+    _liveAlerts.insert(0, alert);
+    if (_liveAlerts.length > 8) {
+      _liveAlerts.removeRange(8, _liveAlerts.length);
+    }
+    urgentBanner = alert.title;
     _bannerTimer?.cancel();
-    _bannerTimer = Timer(const Duration(seconds: 45), () {
-      urgentBanner = null;
-      notifyListeners();
+    // Keep sticky until dismissed — only clear the single-line echo after 3 min.
+    _bannerTimer = Timer(const Duration(minutes: 3), () {
+      if (urgentBanner == alert.title) {
+        urgentBanner = _liveAlerts.isEmpty ? null : _liveAlerts.first.title;
+        notifyListeners();
+      }
     });
+    _armNagTimer();
     notifyListeners();
   }
 
   void dismissUrgentBanner() {
+    if (_liveAlerts.isNotEmpty) {
+      dismissLiveAlert(_liveAlerts.first.id);
+      return;
+    }
     _bannerTimer?.cancel();
     urgentBanner = null;
     notifyListeners();
+  }
+
+  void dismissLiveAlert(String id) {
+    _liveAlerts.removeWhere((a) => a.id == id);
+    urgentBanner = _liveAlerts.isEmpty ? null : _liveAlerts.first.title;
+    if (_liveAlerts.isEmpty) _stopNagIfIdle();
+    notifyListeners();
+  }
+
+  void dismissAllLiveAlerts() {
+    _liveAlerts.clear();
+    urgentBanner = null;
+    _bannerTimer?.cancel();
+    _nagTimer?.cancel();
+    _nagTimer = null;
+    notifyListeners();
+  }
+
+  void _armNagTimer() {
+    _nagTimer?.cancel();
+    _nagTimer = Timer.periodic(const Duration(seconds: 40), (_) {
+      if (!watching) return;
+      if (_liveAlerts.isEmpty && !focusActionable) {
+        _nagTimer?.cancel();
+        _nagTimer = null;
+        return;
+      }
+      final lead = _liveAlerts.isNotEmpty
+          ? _liveAlerts.first
+          : LiveAlert(
+              id: 'active',
+              title: 'TAKE $_focusSide · $_focusPair',
+              detail: 'Still actionable · $_focusGrade $_focusConfidence%',
+              side: _focusSide,
+              pair: _focusPair,
+              grade: _focusGrade,
+              confidence: _focusConfidence,
+              at: DateTime.now(),
+              kind: 'take',
+            );
+      unawaited(_sounds.playNag(isBuy: lead.side == 'Buy'));
+      if (lead.isTake || focusActionable) {
+        _notifications.showAction(
+          side: lead.side,
+          pair: lead.pair,
+          grade: lead.grade,
+          confidence: lead.confidence,
+        );
+      } else {
+        _notifications.showAPlus(
+          side: lead.side,
+          pair: lead.pair,
+          confidence: lead.confidence,
+          buyUsd: 0,
+          sellUsd: 0,
+          grade: lead.grade,
+        );
+      }
+      _notifications.flashTitle(lead.title, seconds: 18);
+      urgentBanner = 'Still open · ${lead.title}';
+      notifyListeners();
+    });
+  }
+
+  void _stopNagIfIdle() {
+    if (_liveAlerts.isNotEmpty || focusActionable) return;
+    _nagTimer?.cancel();
+    _nagTimer = null;
   }
 
   Future<void> _ensureAlertPermission() async {
@@ -646,6 +780,21 @@ class ObserverController extends ChangeNotifier {
   }
 
   Future<void> ensureAlertsInevitable() => _ensureAlertPermission();
+
+  void _markNotified(String key, int confidence) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _lastNotifyMs[key] = now;
+    _lastNotifyConf[key] = confidence;
+  }
+
+  bool _shouldNotifyNow(String key, int confidence, {int minGapMs = 90 * 1000}) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = _lastNotifyMs[key] ?? 0;
+    final lastConf = _lastNotifyConf[key] ?? 0;
+    if (now - last >= minGapMs) return true;
+    if (confidence >= lastConf + 5) return true;
+    return false;
+  }
 
   void _recordApex({
     required String pair,
@@ -669,12 +818,15 @@ class ObserverController extends ChangeNotifier {
         }
       }
     }
+    final isHigh = grade == 'A+' || grade == 'A' || source == 'take';
+    if (!isHigh) return;
+
     final isNew = _apexLog.record(
       ApexSignal(
         pair: pair,
         side: side,
         confidence: confidence,
-        grade: grade == 'A+' || source == 'take' ? (grade.isEmpty ? 'A+' : grade) : grade,
+        grade: grade.isEmpty ? 'A+' : grade,
         buyUsd: buyUsd,
         sellUsd: sellUsd,
         dayVolumeUsd: dayVolumeUsd,
@@ -682,27 +834,46 @@ class ObserverController extends ChangeNotifier {
         source: source,
       ),
     );
-    if (isNew) {
-      unawaited(_apexLog.save());
-      if (notify && grade == 'A+') {
-        unawaited(_ensureAlertPermission());
-        unawaited(_sounds.playAPlusAlert(isBuy: side == 'Buy'));
-        _notifications.showAPlus(
+    if (isNew) unawaited(_apexLog.save());
+
+    final notifyKey = 'apex|$pair|$side|$grade';
+    final shouldPing = notify &&
+        (grade == 'A+' || grade == 'A') &&
+        _shouldNotifyNow(notifyKey, confidence);
+    if (shouldPing) {
+      _markNotified(notifyKey, confidence);
+      unawaited(_ensureAlertPermission());
+      unawaited(_sounds.playAPlusAlert(isBuy: side == 'Buy'));
+      _notifications.showAPlus(
+        side: side,
+        pair: pair,
+        confidence: confidence,
+        buyUsd: buyUsd,
+        sellUsd: sellUsd,
+        grade: grade,
+      );
+      _pushLiveAlert(
+        LiveAlert(
+          id: 'apex-$pair-$side-${DateTime.now().millisecondsSinceEpoch}',
+          title: '$grade $side · $pair',
+          detail:
+              '$confidence% · buy ${Moneyish.usd(buyUsd)} / sell ${Moneyish.usd(sellUsd)}',
           side: side,
           pair: pair,
+          grade: grade,
           confidence: confidence,
-          buyUsd: buyUsd,
-          sellUsd: sellUsd,
-        );
-        _showUrgentBanner('A+ $side · $pair · $confidence%');
-      }
+          at: DateTime.now(),
+          kind: 'apex',
+        ),
+      );
+    } else if (isNew) {
       notifyListeners();
     }
   }
 
   void _captureAPlusSetups() {
     for (final alert in focusAlerts) {
-      if (alert.grade != 'A+') continue;
+      if (alert.grade != 'A+' && alert.grade != 'A') continue;
       if (alert.direction != 'Buy' && alert.direction != 'Sell') continue;
       double buy = 0;
       double sell = 0;
@@ -719,7 +890,7 @@ class ObserverController extends ChangeNotifier {
         pair: alert.pair,
         side: alert.direction,
         confidence: alert.confidence,
-        grade: 'A+',
+        grade: alert.grade,
         source: 'setup',
         buyUsd: buy,
         sellUsd: sell,
@@ -849,6 +1020,8 @@ class ObserverController extends ChangeNotifier {
     _timer?.cancel();
     _timer = null;
     _bannerTimer?.cancel();
+    _nagTimer?.cancel();
+    _nagTimer = null;
     _stopLoadTicker();
     notifyListeners();
   }
@@ -1194,6 +1367,7 @@ class ObserverController extends ChangeNotifier {
   void dispose() {
     _timer?.cancel();
     _bannerTimer?.cancel();
+    _nagTimer?.cancel();
     _stopLoadTicker();
     _client.close();
     super.dispose();

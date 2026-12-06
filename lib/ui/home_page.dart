@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -141,7 +142,13 @@ class _HomePageState extends State<HomePage> {
         (c.loadStep == 'Ready' && c.loadElapsedSec > 0 && c.loadElapsedSec < 8);
 
     return Scaffold(
-      body: SafeArea(
+      body: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (_) {
+          unawaited(c.unlockAudio());
+          unawaited(c.ensureAlertsInevitable());
+        },
+        child: SafeArea(
         child: ScrollConfiguration(
           behavior: const _DeskScrollBehavior(),
           child: Padding(
@@ -185,13 +192,17 @@ class _HomePageState extends State<HomePage> {
                   onInstall: _onInstallApp,
                   narrow: narrow,
                 ),
-                if (c.urgentBanner != null) ...[
-                  const SizedBox(height: 8),
-                  _UrgentBanner(
-                    text: c.urgentBanner!,
-                    onDismiss: c.dismissUrgentBanner,
-                  ),
-                ],
+              if (c.liveAlerts.isNotEmpty || c.urgentBanner != null) ...[
+                const SizedBox(height: 8),
+                _AlertStack(
+                  alerts: c.liveAlerts,
+                  fallbackText: c.urgentBanner,
+                  dirColor: _dirColor,
+                  onDismissOne: c.dismissLiveAlert,
+                  onDismissAll: c.dismissAllLiveAlerts,
+                  onOpenPair: _selectPair,
+                ),
+              ],
                 if (showLoadBar) ...[
                   const SizedBox(height: 8),
                   _LoadStatusBar(
@@ -299,6 +310,7 @@ class _HomePageState extends State<HomePage> {
               ],
             ),
           ),
+        ),
         ),
       ),
     );
@@ -911,49 +923,131 @@ class _DecisionBar extends StatelessWidget {
   }
 }
 
-class _UrgentBanner extends StatelessWidget {
-  const _UrgentBanner({required this.text, required this.onDismiss});
+class _AlertStack extends StatelessWidget {
+  const _AlertStack({
+    required this.alerts,
+    required this.fallbackText,
+    required this.dirColor,
+    required this.onDismissOne,
+    required this.onDismissAll,
+    required this.onOpenPair,
+  });
 
-  final String text;
-  final VoidCallback onDismiss;
+  final List<LiveAlert> alerts;
+  final String? fallbackText;
+  final Color Function(String) dirColor;
+  final ValueChanged<String> onDismissOne;
+  final VoidCallback onDismissAll;
+  final ValueChanged<String> onOpenPair;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0xFF2A1F0A),
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
-        onTap: onDismiss,
+    final rows = alerts.isNotEmpty
+        ? alerts.take(5).toList()
+        : [
+            if (fallbackText != null)
+              LiveAlert(
+                id: 'fallback',
+                title: fallbackText!,
+                detail: 'Tap Allow alerts if browser prompts were missed',
+                side: 'Neutral',
+                pair: '',
+                grade: 'ALERT',
+                confidence: 0,
+                at: DateTime.now(),
+                kind: 'apex',
+              ),
+          ];
+    if (rows.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF2A1F0A),
         borderRadius: BorderRadius.circular(10),
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AppTheme.accent),
-          ),
-          child: Row(
+        border: Border.all(color: AppTheme.accent, width: 1.4),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
             children: [
               const Icon(Icons.campaign, color: AppTheme.accent, size: 18),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  text,
+                  'Latest alerts · ${alerts.length} open · repeats every ~40s until cleared',
                   style: const TextStyle(
                     color: AppTheme.accent,
                     fontWeight: FontWeight.w800,
-                    fontSize: 13,
+                    fontSize: 12,
                   ),
                 ),
               ),
-              IconButton(
-                tooltip: 'Dismiss',
-                onPressed: onDismiss,
-                icon: const Icon(Icons.close, size: 16, color: AppTheme.accent),
+              TextButton(
+                onPressed: onDismissAll,
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.accent,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                child: const Text(
+                  'Clear all',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11),
+                ),
               ),
             ],
           ),
-        ),
+          const SizedBox(height: 4),
+          for (final alert in rows)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: alert.pair.isEmpty
+                      ? null
+                      : () => onOpenPair(alert.pair),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              alert.title,
+                              style: TextStyle(
+                                color: dirColor(alert.side),
+                                fontWeight: FontWeight.w900,
+                                fontSize: 13,
+                              ),
+                            ),
+                            Text(
+                              '${MoneyFormat.clock(alert.at)} · ${alert.detail}',
+                              style: const TextStyle(
+                                color: AppTheme.muted,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Dismiss',
+                        onPressed: () => onDismissOne(alert.id),
+                        icon: const Icon(
+                          Icons.close,
+                          size: 16,
+                          color: AppTheme.accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

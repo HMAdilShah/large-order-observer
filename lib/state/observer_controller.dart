@@ -10,6 +10,7 @@ import '../services/boot_status.dart';
 import '../services/decision_engine.dart';
 import '../services/money_format.dart';
 import '../services/notification_service.dart';
+import '../services/pair_memory.dart';
 import '../services/sound_service.dart';
 
 typedef Moneyish = MoneyFormat;
@@ -48,6 +49,7 @@ class ObserverController extends ChangeNotifier {
   final HyperliquidClient _client;
   final NotificationService _notifications;
   final SoundService _sounds;
+  final PairMemoryStore _memory = PairMemoryStore();
 
   final Map<String, LargeOrder> _orders = {};
   final Set<String> _seenIds = {};
@@ -228,6 +230,8 @@ class ObserverController extends ChangeNotifier {
         dayVolumeUsd: day,
         preferSide: _focusSide == 'Neutral' ? null : _focusSide,
         pair: pair,
+        learnedSide: _memory.learnedSideOf(pair),
+        learnedHours: _memory.learnedHoursOf(pair),
       );
       final grade = DecisionEngine.gradeFor(confidence);
       final aligned = direction == _focusSide &&
@@ -309,10 +313,16 @@ class ObserverController extends ChangeNotifier {
   void _updateHeldRank(List<PairVolumeStat> active) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final prefer = _focusSide == 'Buy' || _focusSide == 'Sell' ? _focusSide : null;
+    final learned = _memory.learnedSides;
+    final learnedHours = <String, int>{
+      for (final pair in learned.keys) pair: _memory.learnedHoursOf(pair),
+    };
     final fresh = DecisionEngine.rankForQuality(
       active,
       preferSide: prefer,
       held: _pairSideHold,
+      learned: learned,
+      learnedHours: learnedHours,
     );
     final next = fresh.take(8).map((row) => row.pair).toList();
     if (_heldRank.isEmpty) {
@@ -341,6 +351,9 @@ class ObserverController extends ChangeNotifier {
         sellUsd: row.sellUsd,
         dayVolumeUsd: row.dayVolumeUsd,
         preferSide: prefer,
+        pair: pair,
+        learnedSide: _memory.learnedSideOf(pair),
+        learnedHours: _memory.learnedHoursOf(pair),
       );
     }
 
@@ -398,6 +411,10 @@ class ObserverController extends ChangeNotifier {
     }
 
     final heldMs = _focusSince > 0 ? now - _focusSince : 0;
+    final learned = _memory.learnedSides;
+    final learnedHours = <String, int>{
+      for (final pair in learned.keys) pair: _memory.learnedHoursOf(pair),
+    };
     final decision = DecisionEngine.evaluate(
       buyUsd: buy,
       sellUsd: sell,
@@ -405,6 +422,8 @@ class ObserverController extends ChangeNotifier {
       held: _pairSideHold,
       latchedSide: _focusSide,
       heldMs: heldMs,
+      learned: learned,
+      learnedHours: learnedHours,
     );
 
     _focusConfidence = decision.confidence;
@@ -501,6 +520,8 @@ class ObserverController extends ChangeNotifier {
               dayVolumeUsd: current.dayVolumeUsd,
               preferSide: _focusSide,
               pair: current.pair,
+              learnedSide: _memory.learnedSideOf(current.pair),
+              learnedHours: _memory.learnedHoursOf(current.pair),
             );
       final bestRow = ranked.where((r) => r.pair == decision.pair).firstOrNull;
       final bestScore = bestRow == null
@@ -511,6 +532,8 @@ class ObserverController extends ChangeNotifier {
               dayVolumeUsd: bestRow.dayVolumeUsd,
               preferSide: _focusSide,
               pair: bestRow.pair,
+              learnedSide: _memory.learnedSideOf(bestRow.pair),
+              learnedHours: _memory.learnedHoursOf(bestRow.pair),
             );
       if (bestScore >= currentScore + 12) {
         _focusPair = decision.pair!;
@@ -599,7 +622,43 @@ class ObserverController extends ChangeNotifier {
       _focusPair = '';
       _focusSince = 0;
     }
+    await _memory.load();
     notifyListeners();
+  }
+
+  List<String> searchPairs(String query) => _memory.searchPairs(query);
+
+  PairInsight? insightFor(String pair) {
+    final q = pair.trim().toUpperCase();
+    if (q.isEmpty) return null;
+    final match = _memory.searchPairs(q, limit: 1);
+    final normalized = match.isNotEmpty
+        ? match.first
+        : (ExnessPairs.allPairs.contains(q) ? q : null);
+    if (normalized == null) return null;
+    PairVolumeStat? live;
+    for (final row in pairStats) {
+      if (row.pair == normalized) {
+        live = row;
+        break;
+      }
+    }
+    return _memory.insight(
+      pair: normalized,
+      live: live,
+      heldSide: _pairSideHold[normalized],
+    );
+  }
+
+  /// Filter board rows by search text (pair / label / group).
+  List<PairVolumeStat> filteredPairStats(String query) {
+    final q = query.trim().toUpperCase();
+    if (q.isEmpty) return pairStats;
+    return pairStats.where((row) {
+      final label = ExnessPairs.label(row.pair).toUpperCase();
+      final group = ExnessPairs.groupOf(row.pair).toUpperCase();
+      return row.pair.contains(q) || label.contains(q) || group.contains(q);
+    }).toList();
   }
 
   Future<void> _persistFocus() async {
@@ -751,6 +810,10 @@ class ObserverController extends ChangeNotifier {
     _updateHeldOrderRank();
     _updateFocusLatch(active);
     lastSync = DateTime.now();
+    if (active.isNotEmpty) {
+      _memory.ingest(active);
+      unawaited(_memory.save());
+    }
   }
 
   Future<void> refresh({bool force = false}) async {

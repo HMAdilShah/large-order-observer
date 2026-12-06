@@ -125,6 +125,8 @@ class DecisionEngine {
     required double dayVolumeUsd,
     String? preferSide,
     String? pair,
+    String? learnedSide,
+    int learnedHours = 0,
   }) {
     final total = buyUsd + sellUsd;
     if (total <= 0) return 0;
@@ -182,6 +184,17 @@ class DecisionEngine {
       }
     }
 
+    // Soft memory from last 1–2 days: reward live lean that matches history.
+    if (learnedHours >= 3 &&
+        (learnedSide == 'Buy' || learnedSide == 'Sell')) {
+      final boost = learnedHours >= 12 ? 10.0 : learnedHours >= 6 ? 7.0 : 4.0;
+      if (side == learnedSide) {
+        score += boost;
+      } else if (side != 'Neutral' && side != learnedSide) {
+        score -= boost * 0.6;
+      }
+    }
+
     return score.round().clamp(0, 100);
   }
 
@@ -209,6 +222,8 @@ class DecisionEngine {
     List<PairVolumeStat> rows, {
     String? preferSide,
     Map<String, String> held = const {},
+    Map<String, String> learned = const {},
+    Map<String, int> learnedHours = const {},
   }) {
     final scored = [...rows];
     scored.sort((a, b) {
@@ -218,6 +233,8 @@ class DecisionEngine {
         dayVolumeUsd: a.dayVolumeUsd,
         preferSide: preferSide,
         pair: a.pair,
+        learnedSide: learned[a.pair],
+        learnedHours: learnedHours[a.pair] ?? 0,
       );
       final sb = pairConviction(
         buyUsd: b.buyUsd,
@@ -225,6 +242,8 @@ class DecisionEngine {
         dayVolumeUsd: b.dayVolumeUsd,
         preferSide: preferSide,
         pair: b.pair,
+        learnedSide: learned[b.pair],
+        learnedHours: learnedHours[b.pair] ?? 0,
       );
       if (sb != sa) return sb.compareTo(sa);
       final ta = a.totalFlow * 2 + a.dayVolumeUsd * 0.05;
@@ -297,6 +316,8 @@ class DecisionEngine {
     String? latchedSide,
     int heldMs = 0,
     DateTime? now,
+    Map<String, String> learned = const {},
+    Map<String, int> learnedHours = const {},
   }) {
     final battle = isBattle(buyUsd, sellUsd);
     final session = sessionQuality(now);
@@ -329,7 +350,13 @@ class DecisionEngine {
         ? rawSide
         : (latchedSide == 'Buy' || latchedSide == 'Sell' ? latchedSide : null);
 
-    final quality = rankForQuality(rows, preferSide: prefer, held: held);
+    final quality = rankForQuality(
+      rows,
+      preferSide: prefer,
+      held: held,
+      learned: learned,
+      learnedHours: learnedHours,
+    );
     final best = quality.where((row) {
       if (prefer == null) return row.totalFlow > 0;
       return sideOf(row, held) == prefer;
@@ -345,6 +372,8 @@ class DecisionEngine {
             dayVolumeUsd: best.dayVolumeUsd,
             preferSide: rawSide == 'Neutral' ? null : rawSide,
             pair: best.pair,
+            learnedSide: learned[best.pair],
+            learnedHours: learnedHours[best.pair] ?? 0,
           );
 
     final top3 = quality.take(3).toList();

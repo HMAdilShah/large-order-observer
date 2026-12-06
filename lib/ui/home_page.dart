@@ -5,6 +5,7 @@ import '../models/large_order.dart';
 import '../services/boot_status.dart';
 import '../services/install_app_service.dart';
 import '../services/money_format.dart';
+import '../services/pair_memory.dart';
 import '../state/observer_controller.dart';
 import '../theme/app_theme.dart';
 
@@ -21,6 +22,10 @@ class _HomePageState extends State<HomePage> {
   ObserverController get c => widget.controller;
   final _pairScroll = ScrollController();
   final _orderScroll = ScrollController();
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode();
+  String _query = '';
+  String? _selectedPair;
   late final InstallAppService _install;
 
   @override
@@ -64,9 +69,39 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     _pairScroll.dispose();
     _orderScroll.dispose();
+    _search.dispose();
+    _searchFocus.dispose();
     _install.removeListener(_onChange);
     c.removeListener(_onChange);
     super.dispose();
+  }
+
+  void _onSearchChanged(String value) {
+    final q = value.trim();
+    setState(() {
+      _query = q;
+      if (q.isEmpty) {
+        _selectedPair = null;
+        return;
+      }
+      final matches = c.searchPairs(q);
+      if (matches.length == 1 ||
+          (matches.isNotEmpty && matches.first.toUpperCase() == q.toUpperCase())) {
+        _selectedPair = matches.first;
+      }
+    });
+  }
+
+  void _selectPair(String pair) {
+    setState(() {
+      _selectedPair = pair;
+      _query = pair;
+      _search.value = TextEditingValue(
+        text: pair,
+        selection: TextSelection.collapsed(offset: pair.length),
+      );
+    });
+    _searchFocus.unfocus();
   }
 
   Color _dirColor(String direction) {
@@ -84,7 +119,10 @@ class _HomePageState extends State<HomePage> {
     final held = c.focusSince == null ? null : MoneyFormat.clock(c.focusSince!);
     final alerts = c.focusAlerts;
     final orders = c.orders.take(24).toList();
-    final rows = c.pairStats;
+    final rows = c.filteredPairStats(_query);
+    final suggestions = _query.isEmpty ? const <String>[] : c.searchPairs(_query);
+    final insight =
+        _selectedPair == null ? null : c.insightFor(_selectedPair!);
     final width = MediaQuery.sizeOf(context).width;
     final narrow = width < 760;
 
@@ -148,6 +186,22 @@ class _HomePageState extends State<HomePage> {
                 ),
               ],
               const SizedBox(height: 8),
+              _PairSearchPanel(
+                controller: _search,
+                focusNode: _searchFocus,
+                query: _query,
+                suggestions: suggestions,
+                insight: insight,
+                onChanged: _onSearchChanged,
+                onSelect: _selectPair,
+                onClear: () {
+                  _search.clear();
+                  _onSearchChanged('');
+                },
+                dirColor: _dirColor,
+                narrow: narrow,
+              ),
+              const SizedBox(height: 8),
               _FocusStrip(
                 alerts: alerts,
                 dirColor: _dirColor,
@@ -189,6 +243,285 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _PairSearchPanel extends StatelessWidget {
+  const _PairSearchPanel({
+    required this.controller,
+    required this.focusNode,
+    required this.query,
+    required this.suggestions,
+    required this.insight,
+    required this.onChanged,
+    required this.onSelect,
+    required this.onClear,
+    required this.dirColor,
+    required this.narrow,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final String query;
+  final List<String> suggestions;
+  final PairInsight? insight;
+  final ValueChanged<String> onChanged;
+  final ValueChanged<String> onSelect;
+  final VoidCallback onClear;
+  final Color Function(String) dirColor;
+  final bool narrow;
+
+  @override
+  Widget build(BuildContext context) {
+    final showSuggestions =
+        query.isNotEmpty && suggestions.isNotEmpty && insight?.pair != query.toUpperCase();
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: AppTheme.panel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: controller,
+            focusNode: focusNode,
+            onChanged: onChanged,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: 'Search pair (e.g. XAUUSD, gold, USDJPY)…',
+              hintStyle: const TextStyle(color: AppTheme.muted, fontSize: 12),
+              prefixIcon: const Icon(Icons.search, size: 18, color: AppTheme.muted),
+              suffixIcon: query.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear',
+                      onPressed: onClear,
+                      icon: const Icon(Icons.close, size: 16),
+                    ),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+            ),
+          ),
+          if (showSuggestions) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: suggestions.take(8).map((pair) {
+                return ActionChip(
+                  label: Text(
+                    pair,
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                  ),
+                  onPressed: () => onSelect(pair),
+                  visualDensity: VisualDensity.compact,
+                  backgroundColor: AppTheme.ink,
+                  side: const BorderSide(color: AppTheme.line),
+                );
+              }).toList(),
+            ),
+          ],
+          if (insight != null) ...[
+            const SizedBox(height: 8),
+            _PairInsightCard(insight: insight!, dirColor: dirColor, narrow: narrow),
+          ] else if (query.isNotEmpty && suggestions.isEmpty) ...[
+            const SizedBox(height: 6),
+            const Text(
+              'No Exness pair matched that search.',
+              style: TextStyle(color: AppTheme.muted, fontSize: 12),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PairInsightCard extends StatelessWidget {
+  const _PairInsightCard({
+    required this.insight,
+    required this.dirColor,
+    required this.narrow,
+  });
+
+  final PairInsight insight;
+  final Color Function(String) dirColor;
+  final bool narrow;
+
+  @override
+  Widget build(BuildContext context) {
+    final liveColor = dirColor(insight.liveSide);
+    final learnedColor = dirColor(insight.learnedSide);
+    final recentSide = insight.h6BuyUsd <= 0 && insight.h6SellUsd <= 0
+        ? 'Neutral'
+        : (insight.h6BuyUsd > insight.h6SellUsd * 1.2
+            ? 'Buy'
+            : insight.h6SellUsd > insight.h6BuyUsd * 1.2
+                ? 'Sell'
+                : 'Neutral');
+    final recentColor = dirColor(recentSide);
+
+    Widget cell(String title, List<String> lines, Color accent, {bool expand = true}) {
+      final body = Container(
+        width: expand ? null : double.infinity,
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+        decoration: BoxDecoration(
+          color: AppTheme.ink,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppTheme.line),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: TextStyle(
+                color: accent,
+                fontWeight: FontWeight.w800,
+                fontSize: 11,
+              ),
+            ),
+            const SizedBox(height: 4),
+            for (final line in lines)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(
+                  line,
+                  style: const TextStyle(
+                    color: AppTheme.muted,
+                    fontSize: 11,
+                    height: 1.25,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+      return expand ? Expanded(child: body) : body;
+    }
+
+    final header = Row(
+      children: [
+        Text(
+          insight.pair,
+          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          ExnessPairs.label(insight.pair),
+          style: const TextStyle(color: AppTheme.muted, fontSize: 12),
+        ),
+        const Spacer(),
+        Text(
+          '${insight.liveGrade} · ${insight.liveConfidence}%',
+          style: TextStyle(
+            color: liveColor,
+            fontWeight: FontWeight.w800,
+            fontSize: 12,
+          ),
+        ),
+      ],
+    );
+
+    final windows = narrow
+        ? Column(
+            children: [
+              cell(
+                'NOW',
+                [
+                  '${insight.liveSide} lean',
+                  'Buy ${MoneyFormat.usd(insight.liveBuyUsd)}',
+                  'Sell ${MoneyFormat.usd(insight.liveSellUsd)}',
+                  'Today ${MoneyFormat.usd(insight.liveDayVolumeUsd)}',
+                ],
+                liveColor,
+                expand: false,
+              ),
+              const SizedBox(height: 6),
+              cell(
+                'LAST 6H',
+                [
+                  '$recentSide lean',
+                  'Buy ${MoneyFormat.usd(insight.h6BuyUsd)}',
+                  'Sell ${MoneyFormat.usd(insight.h6SellUsd)}',
+                ],
+                recentColor,
+                expand: false,
+              ),
+              const SizedBox(height: 6),
+              cell(
+                '48H LEARNED',
+                [
+                  insight.hoursSampled < 3
+                      ? 'Still learning…'
+                      : '${insight.learnedSide} bias',
+                  '${insight.hoursSampled}h sampled · ${insight.sampleCount} polls',
+                  'Buy hits ${insight.learnedBuyHits} / Sell ${insight.learnedSellHits}',
+                  insight.lastSample == null
+                      ? 'No history yet'
+                      : 'Updated ${MoneyFormat.asOf(insight.lastSample!)}',
+                ],
+                learnedColor,
+                expand: false,
+              ),
+            ],
+          )
+        : Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              cell(
+                'NOW',
+                [
+                  '${insight.liveSide} lean',
+                  'Buy ${MoneyFormat.usd(insight.liveBuyUsd)} / Sell ${MoneyFormat.usd(insight.liveSellUsd)}',
+                  'Today vol ${MoneyFormat.usd(insight.liveDayVolumeUsd)}',
+                ],
+                liveColor,
+              ),
+              const SizedBox(width: 6),
+              cell(
+                'LAST 6H',
+                [
+                  '$recentSide lean',
+                  'Buy ${MoneyFormat.usd(insight.h6BuyUsd)} / Sell ${MoneyFormat.usd(insight.h6SellUsd)}',
+                  '24h buy ${MoneyFormat.usd(insight.h24BuyUsd)} / sell ${MoneyFormat.usd(insight.h24SellUsd)}',
+                ],
+                recentColor,
+              ),
+              const SizedBox(width: 6),
+              cell(
+                '48H LEARNED',
+                [
+                  insight.hoursSampled < 3
+                      ? 'Still learning…'
+                      : '${insight.learnedSide} bias · ${insight.hoursSampled}h',
+                  'Buy hits ${insight.learnedBuyHits} / Sell ${insight.learnedSellHits}',
+                  insight.lastSample == null
+                      ? 'No history yet — builds while desk runs'
+                      : 'Last sample ${MoneyFormat.asOf(insight.lastSample!)}',
+                ],
+                learnedColor,
+              ),
+            ],
+          );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        header,
+        const SizedBox(height: 4),
+        Text(
+          insight.summary,
+          style: const TextStyle(color: AppTheme.muted, fontSize: 11, height: 1.3),
+        ),
+        const SizedBox(height: 8),
+        windows,
+      ],
     );
   }
 }

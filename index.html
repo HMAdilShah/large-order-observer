@@ -225,6 +225,10 @@ _flutter.buildConfig = {"engineRevision":"af7e796e161ae0bb1ff0758c71a7105418bd9d
         var appRunner = await engineInitializer.initializeEngine();
         window.looSetBootStatus('Starting desk…', 'Painting first screen…', 75, 8);
         await appRunner.runApp();
+        window.looAppReady = true;
+        // Always reveal the desk even if Dart splash-hide is delayed.
+        setTimeout(function () { window.looHideBoot(); }, 400);
+        setTimeout(function () { window.looHideBoot(); }, 2500);
       }
     });
   </script>

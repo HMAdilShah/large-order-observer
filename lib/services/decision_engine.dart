@@ -42,26 +42,29 @@ class DecisionEngine {
   /// ~20 min latch.
   static const holdMs = 20 * 60 * 1000;
 
-  /// Clear edge: side A at least 55% larger than side B.
-  static const clearMargin = 1.55;
+  /// Clear edge: side A at least 50% larger than side B.
+  static const clearMargin = 1.50;
 
   /// Flips need a still clearer opposite edge.
-  static const flipMargin = 1.80;
+  static const flipMargin = 1.70;
 
   /// Ignore tiny books for direction.
-  static const minBookUsd = 100000.0;
+  static const minBookUsd = 75000.0;
 
   /// Entry needs lead pair conviction at least this high.
-  static const minLeadConviction = 68;
+  static const minLeadConviction = 64;
 
   /// Overall TAKE threshold (grade B+).
-  static const actionableScore = 72;
+  static const actionableScore = 68;
 
   /// Opposite confirms before flip.
   static const flipConfirmsNeeded = 3;
 
   /// Fresh TAKE needs this many consecutive actionable polls.
   static const entryConfirmsNeeded = 2;
+
+  /// Very strong setups can TAKE after one confirm.
+  static const fastEntryScore = 82;
 
   /// After a flip, block new opposite flips for this long.
   static const flipCooldownMs = 10 * 60 * 1000;
@@ -183,12 +186,15 @@ class DecisionEngine {
   }
 
   static String gradeFor(int confidence) {
-    if (confidence >= 88) return 'A+';
-    if (confidence >= 80) return 'A';
+    if (confidence >= 86) return 'A+';
+    if (confidence >= 78) return 'A';
     if (confidence >= actionableScore) return 'B';
-    if (confidence >= 55) return 'C';
+    if (confidence >= 52) return 'C';
     return 'WAIT';
   }
+
+  static int entryConfirmsFor(int confidence) =>
+      confidence >= fastEntryScore ? 1 : entryConfirmsNeeded;
 
   static bool isActionable(int confidence) => confidence >= actionableScore;
 

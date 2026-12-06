@@ -4,13 +4,13 @@ import 'package:large_order_observer/services/decision_engine.dart';
 
 void main() {
   test('ignores thin majority as Neutral', () {
-    expect(DecisionEngine.clearSide(120000, 100000), 'Neutral');
-    expect(DecisionEngine.clearSide(180000, 100000), 'Buy');
-    expect(DecisionEngine.clearSide(100000, 190000), 'Sell');
+    expect(DecisionEngine.clearSide(110000, 100000), 'Neutral');
+    expect(DecisionEngine.clearSide(160000, 100000), 'Buy');
+    expect(DecisionEngine.clearSide(100000, 170000), 'Sell');
   });
 
   test('ignores tiny books', () {
-    expect(DecisionEngine.clearSide(70000, 15000), 'Neutral');
+    expect(DecisionEngine.clearSide(50000, 10000), 'Neutral');
   });
 
   test('detects two-sided battle', () {
@@ -20,12 +20,14 @@ void main() {
 
   test('grades include A+', () {
     expect(DecisionEngine.gradeFor(90), 'A+');
-    expect(DecisionEngine.gradeFor(82), 'A');
-    expect(DecisionEngine.gradeFor(73), 'B');
+    expect(DecisionEngine.gradeFor(80), 'A');
+    expect(DecisionEngine.gradeFor(70), 'B');
     expect(DecisionEngine.isTradeGrade('A+'), isTrue);
     expect(DecisionEngine.isTradeGrade('C'), isFalse);
-    expect(DecisionEngine.isActionable(72), isTrue);
-    expect(DecisionEngine.isActionable(70), isFalse);
+    expect(DecisionEngine.isActionable(68), isTrue);
+    expect(DecisionEngine.isActionable(60), isFalse);
+    expect(DecisionEngine.entryConfirmsFor(90), 1);
+    expect(DecisionEngine.entryConfirmsFor(70), 2);
   });
 
   test('ranks agreeing clear pairs ahead of opposing volume', () {

@@ -86,8 +86,9 @@ class ObserverController extends ChangeNotifier {
   int _entryPendingCount = 0;
   int _flipCooldownUntil = 0;
   bool _setupReady = false;
-  String _decisionReason = 'Warming up';
-  String _instruction = 'Warming up';
+  String _decisionReason = 'Connecting to markets…';
+  String _instruction = 'Connecting to markets…';
+  List<MarketCoin> _markets = [];
   int _topAgree = 0;
   int _groupAgree = 0;
   int _sessionQuality = 0;
@@ -421,8 +422,8 @@ class ObserverController extends ChangeNotifier {
       _entryPendingSide = '';
       _entryPendingCount = 0;
     }
-    final entryConfirmed =
-        _entryPendingCount >= DecisionEngine.entryConfirmsNeeded;
+    final neededConfirms = DecisionEngine.entryConfirmsFor(decision.confidence);
+    final entryConfirmed = _entryPendingCount >= neededConfirms;
 
     if (_heldRank.isEmpty && decision.rankedPairs.isNotEmpty) {
       _heldRank = decision.rankedPairs;
@@ -631,11 +632,12 @@ class ObserverController extends ChangeNotifier {
     watching = true;
     if (notificationsOn) await _notifications.requestPermission();
     if (soundsOn) await _sounds.unlock();
+    _instruction = 'Connecting to markets…';
     notifyListeners();
     await refresh(force: true);
     _timer?.cancel();
     // Quiet background poll — UI only repaints when displayed values change.
-    _timer = Timer.periodic(const Duration(seconds: 15), (_) => refresh());
+    _timer = Timer.periodic(const Duration(seconds: 10), (_) => refresh());
   }
 
   void stop() {
@@ -645,21 +647,15 @@ class ObserverController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> refresh({bool force = false}) async {
-    if (_refreshing) return;
-    _refreshing = true;
-    final showSpinner = force || !_primed;
-    if (showSpinner) {
-      loading = true;
-      error = null;
-      notifyListeners();
-    }
-    try {
-      final snap = await _client.fetchAutonomousFeed(minUsd: minUsd);
-      _marketVolumes = snap.volumes;
-
+  void _applySnapshot({
+    required List<PairVolumeStat> volumes,
+    required Iterable<LargeOrder> orders,
+    bool replaceOrders = true,
+  }) {
+    _marketVolumes = volumes;
+    if (replaceOrders) {
       final live = <String>{};
-      for (final order in snap.orders) {
+      for (final order in orders) {
         live.add(order.id);
         final isNew = !_seenIds.contains(order.id);
         _orders[order.id] = order;
@@ -671,35 +667,80 @@ class ObserverController extends ChangeNotifier {
         }
       }
       _orders.removeWhere((id, _) => !live.contains(id));
+    }
 
-      final rawRows = _rawPairStats();
-      _syncPairHolds(rawRows);
-      final ranked = [...rawRows]..sort((a, b) {
-        final ta = a.dayVolumeUsd + a.totalFlow;
-        final tb = b.dayVolumeUsd + b.totalFlow;
-        return tb.compareTo(ta);
-      });
-      final active = ranked
-          .where((row) => row.dayVolumeUsd > 0 || row.totalFlow > 0)
-          .toList();
-      coveredPairs = active.length;
-      _updateHeldRank(active);
-      _updateHeldOrderRank();
-      _updateFocusLatch(active);
-      await _persistFocus();
+    final rawRows = _rawPairStats();
+    _syncPairHolds(rawRows);
+    final ranked = [...rawRows]..sort((a, b) {
+      final ta = a.dayVolumeUsd + a.totalFlow;
+      final tb = b.dayVolumeUsd + b.totalFlow;
+      return tb.compareTo(ta);
+    });
+    final active = ranked
+        .where((row) => row.dayVolumeUsd > 0 || row.totalFlow > 0)
+        .toList();
+    coveredPairs = active.length;
+    _updateHeldRank(active);
+    _updateHeldOrderRank();
+    _updateFocusLatch(active);
+    lastSync = DateTime.now();
+  }
+
+  Future<void> refresh({bool force = false}) async {
+    if (_refreshing) return;
+    _refreshing = true;
+    final showSpinner = force || !_primed;
+    if (showSpinner) {
+      loading = true;
+      error = null;
+      if (!_primed) {
+        _instruction = 'Loading Exness pair volumes…';
+        _decisionReason = 'Loading volumes';
+      }
+      notifyListeners();
+    }
+    try {
+      // Phase 1: volumes for all Exness pairs — desk becomes usable immediately.
+      final marketSnap = await _client.fetchMarketSnapshot();
+      _markets = marketSnap.markets;
+      _applySnapshot(
+        volumes: marketSnap.volumes,
+        orders: const <LargeOrder>[],
+        replaceOrders: false,
+      );
+      if (_orders.isEmpty) {
+        _instruction = 'Volumes live · scanning big buy/sell books…';
+        _decisionReason = 'Scanning books';
+      }
+      loading = false;
       _primed = true;
-      lastSync = DateTime.now();
+      error = null;
+      _viewFingerprint = _buildViewFingerprint();
+      notifyListeners();
+
+      // Phase 2: liquid books only (capped) so first load cannot hang.
+      final orders = await _client.fetchOrderSnapshot(
+        _markets,
+        minUsd: minUsd,
+        maxMarkets: HyperliquidClient.defaultWallMarkets,
+      );
+      _applySnapshot(volumes: marketSnap.volumes, orders: orders);
+      await _persistFocus();
       error = null;
 
       final fingerprint = _buildViewFingerprint();
       final changed = force || fingerprint != _viewFingerprint;
-      if (changed) _viewFingerprint = fingerprint;
-      if (changed || showSpinner) {
-        loading = false;
+      if (changed) {
+        _viewFingerprint = fingerprint;
         notifyListeners();
       }
     } catch (err) {
       error = 'Could not refresh market feed';
+      if (_instruction.startsWith('Connecting') ||
+          _instruction.startsWith('Loading') ||
+          _instruction.startsWith('Volumes live')) {
+        _instruction = 'Feed error — tap refresh to retry';
+      }
       loading = false;
       notifyListeners();
     } finally {

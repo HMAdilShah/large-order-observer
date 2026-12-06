@@ -1,20 +1,7 @@
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 
 import 'package:flutter/foundation.dart';
-
-@JS('looSetBootStatus')
-external void _looSetBootStatus(
-  JSString step,
-  JSString detail,
-  JSNumber percent,
-  JSNumber etaSec,
-);
-
-@JS('looHideBoot')
-external void _looHideBoot();
-
-@JS('looAppReady')
-external set _looAppReady(JSBoolean value);
 
 /// Bridges Dart load progress into the HTML splash + in-app status strip.
 class BootStatus {
@@ -28,7 +15,8 @@ class BootStatus {
   }) {
     if (!kIsWeb) return;
     try {
-      _looSetBootStatus(
+      globalContext.callMethod(
+        'looSetBootStatus'.toJS,
         step.toJS,
         detail.toJS,
         percent.toJS,
@@ -40,8 +28,8 @@ class BootStatus {
   static void hideSplash() {
     if (!kIsWeb) return;
     try {
-      _looAppReady = true.toJS;
-      _looHideBoot();
+      globalContext.setProperty('looAppReady'.toJS, true.toJS);
+      globalContext.callMethod('looHideBoot'.toJS);
     } catch (_) {}
   }
 }

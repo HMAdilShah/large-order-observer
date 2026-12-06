@@ -160,37 +160,97 @@
   </div>
   <script>
     window.looSetBootStatus('Starting desk…', 'Loading app engine…', 10, 20);
+
+    // Never leave the HTML overlay covering a live desk.
+    // runApp()'s promise often never settles on Flutter web, so we poll the DOM.
+    function looDeskPainted() {
+      var view = document.querySelector('flutter-view');
+      if (!view) return false;
+      var glass = document.querySelector('flt-glass-pane');
+      if (!glass) return false;
+      var root = glass.shadowRoot;
+      if (!root) return !!glass.clientWidth;
+      return root.querySelectorAll('canvas').length > 0;
+    }
+
+    function looRevealIfReady(reason) {
+      if (window.looAppReady) return;
+      if (!looDeskPainted()) return;
+      window.looAppReady = true;
+      window.looSetBootStatus(
+        'Desk ready',
+        reason || 'First screen painted · opening desk',
+        100,
+        0
+      );
+      setTimeout(function () { window.looHideBoot(); }, 180);
+    }
+
     var bootTick = setInterval(function () {
       var elapsed = (Date.now() - window.looBootStartedAt) / 1000;
-      var eta = Math.max(1, 25 - elapsed);
-      var pct = Math.min(70, 10 + elapsed * 2.2);
-      if (!window.looAppReady) {
-        window.looSetBootStatus(
-          'Starting desk…',
-          'Elapsed ' + Math.floor(elapsed) + 's · waiting for first screen',
-          pct,
-          eta
-        );
-      } else {
+      looRevealIfReady('Canvas ready · revealing desk');
+      if (window.looAppReady) {
+        clearInterval(bootTick);
+        return;
+      }
+      var eta = Math.max(0, 25 - elapsed);
+      var pct = Math.min(88, 8 + elapsed * 2.4);
+      var detail;
+      if (elapsed < 4) detail = 'Downloading Flutter engine + CanvasKit…';
+      else if (elapsed < 10) detail = 'Starting renderer · elapsed ' + Math.floor(elapsed) + 's';
+      else if (elapsed < 20) detail = 'Painting first screen · elapsed ' + Math.floor(elapsed) + 's';
+      else detail = 'Desk may already be ready underneath · revealing soon · ' + Math.floor(elapsed) + 's';
+      window.looSetBootStatus(
+        elapsed >= 20 ? 'Taking longer than usual…' : 'Starting desk…',
+        detail,
+        pct,
+        eta
+      );
+      // Hard failsafe: never block the desk more than ~8s after paint, or 12s absolute.
+      if (elapsed >= 12) {
+        window.looAppReady = true;
+        window.looHideBoot();
         clearInterval(bootTick);
       }
-    }, 500);
+    }, 400);
+
+    // Extra absolute failsafe (covers hung loader callback).
+    setTimeout(function () {
+      window.looAppReady = true;
+      window.looHideBoot();
+    }, 14000);
   </script>
   <script>
     {{flutter_js}}
     {{flutter_build_config}}
     _flutter.loader.load({
       onEntrypointLoaded: async function (engineInitializer) {
-        window.looSetBootStatus('Starting desk…', 'Initializing Flutter renderer…', 55, 12);
+        window.looSetBootStatus(
+          'Starting desk…',
+          'Initializing Flutter renderer…',
+          55,
+          12
+        );
         var appRunner = await engineInitializer.initializeEngine();
-        window.looSetBootStatus('Starting desk…', 'Painting first screen…', 75, 8);
-        await appRunner.runApp();
+        window.looSetBootStatus(
+          'Starting desk…',
+          'Painting first screen + loading market feed…',
+          72,
+          8
+        );
+        // Do not await runApp — its promise often never resolves on Flutter web.
+        var runPromise = appRunner.runApp();
+        setTimeout(function () { looRevealIfReady('App started · revealing desk'); }, 300);
+        setTimeout(function () {
+          window.looAppReady = true;
+          window.looHideBoot();
+        }, 2500);
+        try { await runPromise; } catch (_) {}
         window.looAppReady = true;
-        // Always reveal the desk even if Dart splash-hide is delayed.
-        setTimeout(function () { window.looHideBoot(); }, 400);
-        setTimeout(function () { window.looHideBoot(); }, 2500);
+        window.looHideBoot();
       }
     });
   </script>
 </body>
 </html>
+

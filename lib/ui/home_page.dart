@@ -94,6 +94,9 @@ class _HomePageState extends State<HomePage> {
                 confidence: c.focusConfidence,
                 actionable: c.focusActionable,
                 latchedSide: c.latchedSide,
+                reason: c.decisionReason,
+                topAgree: c.topAgree,
+                groupAgree: c.groupAgree,
                 asOf: asOf,
                 heldSince: held,
                 holdMinutes: c.holdMinutes,
@@ -164,6 +167,9 @@ class _DecisionBar extends StatelessWidget {
     required this.confidence,
     required this.actionable,
     required this.latchedSide,
+    required this.reason,
+    required this.topAgree,
+    required this.groupAgree,
     required this.asOf,
     required this.heldSince,
     required this.holdMinutes,
@@ -187,6 +193,9 @@ class _DecisionBar extends StatelessWidget {
   final int confidence;
   final bool actionable;
   final String latchedSide;
+  final String reason;
+  final int topAgree;
+  final int groupAgree;
   final String asOf;
   final String? heldSince;
   final int holdMinutes;
@@ -230,28 +239,26 @@ class _DecisionBar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Grade $grade · $confidence% conviction · as of $asOf'
+          'Grade $grade · $confidence% · as of $asOf'
           '${heldSince == null ? '' : ' · held since $heldSince'}',
           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
         ),
         const SizedBox(height: 2),
         Text(
-          top == null
-              ? 'Waiting for live books'
-              : actionable
-                  ? 'Follow ${top!.pair} (${ExnessPairs.label(top!.pair)}) · '
-                      '${ExnessPairs.groupOf(top!.pair)} · '
-                      'Today ${MoneyFormat.usd(top!.dayVolumeUsd)} · '
-                      'Big buy ${MoneyFormat.usd(top!.buyUsd)} / '
-                      'Big sell ${MoneyFormat.usd(top!.sellUsd)}'
-                  : 'No trade yet — edge not clear enough'
-                      '${latchedSide == 'Neutral' ? '' : ' (watching $latchedSide)'}. '
-                      'Need stronger big-buy/big-sell agreement.',
+          actionable && top != null
+              ? 'Best trade now: ${direction.toUpperCase()} ${top!.pair} '
+                  '(${ExnessPairs.label(top!.pair)}) · '
+                  '${ExnessPairs.groupOf(top!.pair)} · '
+                  'Big buy ${MoneyFormat.usd(top!.buyUsd)} / '
+                  'Big sell ${MoneyFormat.usd(top!.sellUsd)}'
+              : '$reason'
+                  '${latchedSide == 'Neutral' ? '' : ' · watching $latchedSide'}',
           style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.25),
         ),
         const SizedBox(height: 2),
         Text(
-          'Only follow grade A/B. Holds ~$holdMinutes min. Flip needs ~65% clearer opposite side, twice.',
+          'Top-3 agree $topAgree/3 · group $groupAgree · only TAKE on A/B · '
+          'holds ~$holdMinutes min · flip needs ~75% clearer opposite, 3x',
           style: const TextStyle(color: AppTheme.accent, fontSize: 11),
         ),
         if (error != null)
@@ -367,12 +374,12 @@ class _FocusStrip extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Best-quality pairs · ranked by clear edge, not raw volume churn',
+            'Best trade setups first · A/B aligned with today focus',
             style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
           ),
           const SizedBox(height: 2),
           const Text(
-            'Prefer grade A/B. Skip WAIT. Big buy/sell = money waiting on that side.',
+            'Trade A/B only. Skip C/WAIT and anything against today focus.',
             style: TextStyle(color: AppTheme.muted, fontSize: 11),
           ),
           const SizedBox(height: 8),

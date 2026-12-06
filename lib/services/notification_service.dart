@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:js_interop';
 
 import 'package:flutter/foundation.dart';
@@ -19,7 +20,15 @@ class NotificationService {
         _allowed = true;
         return true;
       }
-      final result = await web.Notification.requestPermission().toDart;
+      // Denied or unsupported — never block the desk waiting on a prompt.
+      if (permission == 'denied') {
+        _allowed = false;
+        return false;
+      }
+      final result = await web.Notification
+          .requestPermission()
+          .toDart
+          .timeout(const Duration(seconds: 4));
       _allowed = result.toDart == 'granted';
       return _allowed;
     } catch (_) {

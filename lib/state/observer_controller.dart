@@ -639,9 +639,12 @@ class ObserverController extends ChangeNotifier {
   Future<void> start() async {
     if (watching) return;
     watching = true;
-    if (notificationsOn) await _notifications.requestPermission();
-    if (soundsOn) await _sounds.unlock();
+    // Never await permission/audio before the feed — browsers can hang on
+    // Notification.requestPermission / AudioContext.resume with no UI prompt.
     _instruction = 'Connecting to markets…';
+    _decisionReason = 'Connecting to markets…';
+    _startLoadTicker(plannedSec: 30);
+    _setProgress('Connecting', 'Starting market feed (permissions in background)', 2);
     notifyListeners();
     BootStatus.hideSplash();
     _timer?.cancel();
@@ -650,6 +653,12 @@ class ObserverController extends ChangeNotifier {
       if (!_refreshing) refresh();
     });
     unawaited(refresh(force: true));
+    if (notificationsOn) {
+      unawaited(_notifications.requestPermission());
+    }
+    if (soundsOn) {
+      unawaited(_sounds.unlock());
+    }
   }
 
   void stop() {

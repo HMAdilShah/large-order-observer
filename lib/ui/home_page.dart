@@ -131,7 +131,12 @@ class _HomePageState extends State<HomePage> {
                 onInstall: _onInstallApp,
                 narrow: narrow,
               ),
-              if (c.loadActive || c.loadStep == 'Ready' || c.error != null) ...[
+              if (c.loadActive ||
+                  c.loading ||
+                  c.lastSync == null ||
+                  c.loadStep == 'Ready' ||
+                  c.loadStep == 'Connecting' ||
+                  c.error != null) ...[
                 const SizedBox(height: 8),
                 _LoadStatusBar(
                   step: c.loadStep,
@@ -139,7 +144,7 @@ class _HomePageState extends State<HomePage> {
                   percent: c.loadPercent,
                   elapsedSec: c.loadElapsedSec,
                   etaSec: c.loadEtaSec,
-                  active: c.loadActive,
+                  active: c.loadActive || c.loading || c.lastSync == null,
                 ),
               ],
               const SizedBox(height: 8),

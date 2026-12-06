@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:js_interop';
 
 import 'package:flutter/foundation.dart';
@@ -16,7 +17,8 @@ class SoundService {
       _ctx ??= web.AudioContext();
       final ctx = _ctx!;
       if (ctx.state == 'suspended') {
-        await ctx.resume().toDart;
+        // resume() can hang until a user gesture — never block the desk.
+        await ctx.resume().toDart.timeout(const Duration(seconds: 2));
       }
       _unlocked = true;
     } catch (_) {

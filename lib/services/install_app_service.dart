@@ -1,8 +1,6 @@
-import 'dart:async';
 import 'dart:js_interop';
 
 import 'package:flutter/foundation.dart';
-import 'package:web/web.dart' as web;
 
 @JS('looInstallReady')
 external JSBoolean get _looInstallReady;
@@ -17,10 +15,7 @@ external JSPromise<JSBoolean> _looInstallApp();
 class InstallAppService extends ChangeNotifier {
   InstallAppService() {
     if (!kIsWeb) return;
-    _installed = _safeStandalone();
-    _canInstall = !_installed && _safeReady();
-    web.window.addEventListener('loo-install-ready', _onReady.toJS);
-    web.window.addEventListener('loo-install-done', _onDone.toJS);
+    _refreshFlags();
   }
 
   bool _canInstall = false;
@@ -32,17 +27,9 @@ class InstallAppService extends ChangeNotifier {
   bool get busy => _busy;
   bool get showInstallAction => kIsWeb && !_installed;
 
-  void _onReady(web.Event _) {
+  void _refreshFlags() {
     _installed = _safeStandalone();
     _canInstall = !_installed && _safeReady();
-    notifyListeners();
-  }
-
-  void _onDone(web.Event _) {
-    _installed = true;
-    _canInstall = false;
-    _busy = false;
-    notifyListeners();
   }
 
   bool _safeReady() {
@@ -63,9 +50,8 @@ class InstallAppService extends ChangeNotifier {
 
   Future<InstallAppResult> install() async {
     if (!kIsWeb) return InstallAppResult.unsupported;
-    if (_installed || _safeStandalone()) {
-      _installed = true;
-      _canInstall = false;
+    _refreshFlags();
+    if (_installed) {
       notifyListeners();
       return InstallAppResult.alreadyInstalled;
     }
@@ -76,7 +62,8 @@ class InstallAppService extends ChangeNotifier {
     notifyListeners();
     try {
       final accepted = (await _looInstallApp().toDart).toDart;
-      _installed = accepted || _safeStandalone();
+      _refreshFlags();
+      if (accepted) _installed = true;
       _canInstall = !_installed && _safeReady();
       return accepted ? InstallAppResult.accepted : InstallAppResult.dismissed;
     } catch (_) {

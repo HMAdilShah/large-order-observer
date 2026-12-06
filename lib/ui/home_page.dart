@@ -26,16 +26,15 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    try {
-      _install = InstallAppService()..addListener(_onChange);
-    } catch (_) {
-      _install = InstallAppService();
-    }
+    _install = InstallAppService()..addListener(_onChange);
     c.addListener(_onChange);
     c.loadSettings().then((_) => c.start());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       BootStatus.hideSplash();
     });
+    // Safety: never leave the HTML splash covering a live desk.
+    Future<void>.delayed(const Duration(milliseconds: 800), BootStatus.hideSplash);
+    Future<void>.delayed(const Duration(seconds: 3), BootStatus.hideSplash);
   }
 
   void _onChange() {

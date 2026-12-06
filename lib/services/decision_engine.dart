@@ -9,10 +9,13 @@ class MarketDecision {
     required this.grade,
     required this.actionable,
     required this.reason,
+    required this.instruction,
     required this.buyUsd,
     required this.sellUsd,
     required this.topAgree,
     required this.groupAgree,
+    required this.sessionQuality,
+    required this.battle,
     required this.rankedPairs,
   });
 
@@ -22,10 +25,13 @@ class MarketDecision {
   final String grade;
   final bool actionable;
   final String reason;
+  final String instruction;
   final double buyUsd;
   final double sellUsd;
   final int topAgree;
   final int groupAgree;
+  final int sessionQuality;
+  final bool battle;
   final List<String> rankedPairs;
 }
 
@@ -40,22 +46,31 @@ class DecisionEngine {
   static const clearMargin = 1.55;
 
   /// Flips need a still clearer opposite edge.
-  static const flipMargin = 1.75;
+  static const flipMargin = 1.80;
 
   /// Ignore tiny books for direction.
   static const minBookUsd = 100000.0;
 
   /// Entry needs lead pair conviction at least this high.
-  static const minLeadConviction = 64;
+  static const minLeadConviction = 68;
 
   /// Overall TAKE threshold (grade B+).
-  static const actionableScore = 68;
+  static const actionableScore = 72;
 
   /// Opposite confirms before flip.
   static const flipConfirmsNeeded = 3;
 
+  /// Fresh TAKE needs this many consecutive actionable polls.
+  static const entryConfirmsNeeded = 2;
+
+  /// After a flip, block new opposite flips for this long.
+  static const flipCooldownMs = 10 * 60 * 1000;
+
   /// At least this many of top-3 quality pairs must agree with the side.
   static const minTopAgree = 2;
+
+  /// Both sides this large with weak dominance = battle/chop.
+  static const battleSideUsd = 250000.0;
 
   static String clearSide(
     double buyUsd,
@@ -77,12 +92,28 @@ class DecisionEngine {
     return hi / lo;
   }
 
-  /// Share of the dominant side in the book (0.5 = flat, 1.0 = one-sided).
   static double dominanceShare(double buyUsd, double sellUsd) {
     final total = buyUsd + sellUsd;
     if (total <= 0) return 0.5;
     final hi = buyUsd > sellUsd ? buyUsd : sellUsd;
     return hi / total;
+  }
+
+  /// True when both sides are large and neither dominates cleanly.
+  static bool isBattle(double buyUsd, double sellUsd) {
+    if (buyUsd < battleSideUsd || sellUsd < battleSideUsd) return false;
+    return dominanceShare(buyUsd, sellUsd) < 0.62;
+  }
+
+  /// 0–10 session quality from UTC hour (FX liquidity windows).
+  static int sessionQuality([DateTime? now]) {
+    final hour = (now ?? DateTime.now().toUtc()).hour;
+    // London/NY overlap ~12–16 UTC is best; Asia morning quieter for many FX.
+    if (hour >= 12 && hour < 16) return 10;
+    if (hour >= 7 && hour < 12) return 8;
+    if (hour >= 16 && hour < 20) return 7;
+    if (hour >= 0 && hour < 7) return 4;
+    return 5;
   }
 
   static int pairConviction({
@@ -98,35 +129,42 @@ class DecisionEngine {
     final side = clearSide(buyUsd, sellUsd);
     final ratio = imbalanceRatio(buyUsd, sellUsd);
     final share = dominanceShare(buyUsd, sellUsd);
+    final opp = side == 'Buy' ? sellUsd : side == 'Sell' ? buyUsd : 0.0;
 
     var score = 0.0;
 
     if (side != 'Neutral') {
-      score += 30;
-      score += ((ratio - 1) * 16).clamp(0, 26);
+      score += 28;
+      score += ((ratio - 1) * 15).clamp(0, 24);
       score += ((share - 0.55) * 80).clamp(0, 16);
+      // Residual opposite wall on the same pair hurts follow quality.
+      if (opp >= 200000) {
+        score -= 10;
+      } else if (opp >= 100000) {
+        score -= 5;
+      }
     } else {
-      // Chop / thin edge — keep score low.
       score += (ratio * 4).clamp(0, 10);
-      if (share < 0.58) score -= 8;
+      if (share < 0.58) score -= 10;
+      if (isBattle(buyUsd, sellUsd)) score -= 12;
     }
 
     if (total >= 750000) {
-      score += 18;
+      score += 16;
     } else if (total >= 300000) {
-      score += 14;
+      score += 12;
     } else if (total >= minBookUsd) {
-      score += 10;
+      score += 9;
     } else if (total >= 40000) {
       score += 3;
     }
 
     if (dayVolumeUsd >= 5e9) {
-      score += 12;
+      score += 11;
     } else if (dayVolumeUsd >= 1e9) {
-      score += 9;
+      score += 8;
     } else if (dayVolumeUsd >= 2e8) {
-      score += 6;
+      score += 5;
     } else if (dayVolumeUsd > 0) {
       score += 2;
     }
@@ -137,7 +175,7 @@ class DecisionEngine {
       } else if (side == 'Neutral') {
         score += 1;
       } else {
-        score -= 22;
+        score -= 24;
       }
     }
 
@@ -145,13 +183,17 @@ class DecisionEngine {
   }
 
   static String gradeFor(int confidence) {
-    if (confidence >= 82) return 'A';
+    if (confidence >= 88) return 'A+';
+    if (confidence >= 80) return 'A';
     if (confidence >= actionableScore) return 'B';
-    if (confidence >= 52) return 'C';
+    if (confidence >= 55) return 'C';
     return 'WAIT';
   }
 
   static bool isActionable(int confidence) => confidence >= actionableScore;
+
+  static bool isTradeGrade(String grade) =>
+      grade == 'A+' || grade == 'A' || grade == 'B';
 
   static String sideOf(PairVolumeStat row, Map<String, String> held) {
     return held[row.pair] ?? clearSide(row.buyUsd, row.sellUsd);
@@ -194,19 +236,18 @@ class DecisionEngine {
     required int buyPairVotes,
     required int sellPairVotes,
   }) {
+    if (isBattle(buyUsd, sellUsd)) return 'Neutral';
+
     final clear = clearSide(buyUsd, sellUsd);
     if (clear == 'Neutral') return 'Neutral';
 
-    // Size-weighted disagreement blocks the call.
     if (clear == 'Buy' && sellFlowVotes > buyFlowVotes * 1.05) return 'Neutral';
     if (clear == 'Sell' && buyFlowVotes > sellFlowVotes * 1.05) return 'Neutral';
 
-    // Pair-count disagreement also blocks.
     if (clear == 'Buy' && sellPairVotes > buyPairVotes + 1) return 'Neutral';
     if (clear == 'Sell' && buyPairVotes > sellPairVotes + 1) return 'Neutral';
 
-    // Dominance must be decisive (not 52/48 dressed up by margin).
-    if (dominanceShare(buyUsd, sellUsd) < 0.58) return 'Neutral';
+    if (dominanceShare(buyUsd, sellUsd) < 0.60) return 'Neutral';
 
     return clear;
   }
@@ -227,6 +268,20 @@ class DecisionEngine {
     return agree;
   }
 
+  static String buildInstruction({
+    required bool actionable,
+    required String side,
+    required String? pair,
+    required String grade,
+    required String reason,
+  }) {
+    if (!actionable || pair == null || side == 'Neutral') {
+      return 'Do nothing now — $reason';
+    }
+    final label = ExnessPairs.label(pair);
+    return 'Do this now: $side $pair ($label) · grade $grade only';
+  }
+
   /// Build a full market decision from current books.
   static MarketDecision evaluate({
     required double buyUsd,
@@ -235,7 +290,11 @@ class DecisionEngine {
     required Map<String, String> held,
     String? latchedSide,
     int heldMs = 0,
+    DateTime? now,
   }) {
+    final battle = isBattle(buyUsd, sellUsd);
+    final session = sessionQuality(now);
+
     var buyPairVotes = 0;
     var sellPairVotes = 0;
     var buyFlowVotes = 0.0;
@@ -271,8 +330,7 @@ class DecisionEngine {
     }).firstOrNull ??
         quality.firstOrNull;
 
-    final leadSide =
-        best == null ? null : sideOf(best, held);
+    final leadSide = best == null ? null : sideOf(best, held);
     final leadConviction = best == null
         ? 0
         : pairConviction(
@@ -304,13 +362,16 @@ class DecisionEngine {
     var confidence = 0;
     var reason = 'Edge too thin — wait';
 
-    if (rawSide == 'Neutral') {
+    if (battle) {
+      confidence = 28;
+      reason = 'Two-sided battle — skip until one side wins';
+    } else if (rawSide == 'Neutral') {
       confidence = pairConviction(
         buyUsd: buyUsd,
         sellUsd: sellUsd,
         dayVolumeUsd: 0,
       ).clamp(0, 42);
-      reason = dominanceShare(buyUsd, sellUsd) < 0.58
+      reason = dominanceShare(buyUsd, sellUsd) < 0.60
           ? 'Book is mixed — skip chop'
           : 'No clear big-buy/big-sell edge yet';
     } else {
@@ -330,8 +391,18 @@ class DecisionEngine {
       if (leadConviction >= minLeadConviction) {
         confidence += 8;
       } else {
-        confidence -= 14;
+        confidence -= 16;
         reason = 'Lead pair edge too weak';
+      }
+
+      // Lead pair must not still have a heavy opposite wall.
+      if (best != null) {
+        final opp = rawSide == 'Buy' ? best.sellUsd : best.buyUsd;
+        final own = rawSide == 'Buy' ? best.buyUsd : best.sellUsd;
+        if (opp > own * 0.55) {
+          confidence -= 12;
+          reason = 'Lead pair still has a heavy opposite wall';
+        }
       }
 
       if (topAgree >= minTopAgree) {
@@ -345,22 +416,21 @@ class DecisionEngine {
         confidence += ((agreePairs / livePairs) * 12).round().clamp(0, 12);
       }
 
-      // Size-weighted vote support.
-      final flowAgree =
-          rawSide == 'Buy' ? buyFlowVotes : sellFlowVotes;
-      final flowOpp =
-          rawSide == 'Buy' ? sellFlowVotes : buyFlowVotes;
-      if (flowAgree > flowOpp * 1.35) {
+      final flowAgree = rawSide == 'Buy' ? buyFlowVotes : sellFlowVotes;
+      final flowOpp = rawSide == 'Buy' ? sellFlowVotes : buyFlowVotes;
+      if (flowAgree > flowOpp * 1.40) {
         confidence += 8;
       } else if (flowOpp > flowAgree) {
         confidence -= 12;
       }
 
       if (groupAgree >= 2) {
-        confidence += 7;
+        confidence += 8;
       }
 
-      // Stamina: same latched side still clear earns a small bonus.
+      // Session quality: soft boost/penalty, never invents a side alone.
+      confidence += (session - 6).clamp(-3, 4);
+
       if (latchedSide == rawSide && heldMs >= 5 * 60 * 1000) {
         confidence += 5;
       }
@@ -383,10 +453,19 @@ class DecisionEngine {
 
     final grade = gradeFor(confidence);
     final actionable = isActionable(confidence) &&
+        !battle &&
         rawSide != 'Neutral' &&
         leadSide == rawSide &&
         leadConviction >= minLeadConviction &&
         topAgree >= minTopAgree;
+
+    final instruction = buildInstruction(
+      actionable: actionable,
+      side: rawSide,
+      pair: best?.pair,
+      grade: grade,
+      reason: reason,
+    );
 
     return MarketDecision(
       side: rawSide,
@@ -395,10 +474,13 @@ class DecisionEngine {
       grade: grade,
       actionable: actionable,
       reason: reason,
+      instruction: instruction,
       buyUsd: buyUsd,
       sellUsd: sellUsd,
       topAgree: topAgree,
       groupAgree: groupAgree,
+      sessionQuality: session,
+      battle: battle,
       rankedPairs: quality.take(8).map((row) => row.pair).toList(),
     );
   }

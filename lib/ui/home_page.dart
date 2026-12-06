@@ -95,8 +95,11 @@ class _HomePageState extends State<HomePage> {
                 actionable: c.focusActionable,
                 latchedSide: c.latchedSide,
                 reason: c.decisionReason,
+                instruction: c.instruction,
                 topAgree: c.topAgree,
                 groupAgree: c.groupAgree,
+                sessionQuality: c.sessionQuality,
+                battle: c.battle,
                 asOf: asOf,
                 heldSince: held,
                 holdMinutes: c.holdMinutes,
@@ -168,8 +171,11 @@ class _DecisionBar extends StatelessWidget {
     required this.actionable,
     required this.latchedSide,
     required this.reason,
+    required this.instruction,
     required this.topAgree,
     required this.groupAgree,
+    required this.sessionQuality,
+    required this.battle,
     required this.asOf,
     required this.heldSince,
     required this.holdMinutes,
@@ -194,8 +200,11 @@ class _DecisionBar extends StatelessWidget {
   final bool actionable;
   final String latchedSide;
   final String reason;
+  final String instruction;
   final int topAgree;
   final int groupAgree;
+  final int sessionQuality;
+  final bool battle;
   final String asOf;
   final String? heldSince;
   final int holdMinutes;
@@ -214,9 +223,11 @@ class _DecisionBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final badgeLabel = actionable
-        ? 'TAKE ${direction.toUpperCase()}'
-        : 'WAIT · $grade';
+    final badgeLabel = battle
+        ? 'WAIT · BATTLE'
+        : actionable
+            ? 'TAKE ${direction.toUpperCase()}'
+            : 'WAIT · $grade';
     final badge = Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
@@ -239,28 +250,43 @@ class _DecisionBar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Grade $grade · $confidence% · as of $asOf'
-          '${heldSince == null ? '' : ' · held since $heldSince'}',
-          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+          instruction,
+          style: TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: narrow ? 13 : 14,
+            height: 1.3,
+            color: actionable ? directionColor : AppTheme.text,
+          ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: 3),
         Text(
-          actionable && top != null
-              ? 'Best trade now: ${direction.toUpperCase()} ${top!.pair} '
-                  '(${ExnessPairs.label(top!.pair)}) · '
-                  '${ExnessPairs.groupOf(top!.pair)} · '
-                  'Big buy ${MoneyFormat.usd(top!.buyUsd)} / '
-                  'Big sell ${MoneyFormat.usd(top!.sellUsd)}'
-              : '$reason'
-                  '${latchedSide == 'Neutral' ? '' : ' · watching $latchedSide'}',
+          'Grade $grade · $confidence% · as of $asOf'
+          '${heldSince == null ? '' : ' · held since $heldSince'}'
+          '${latchedSide == 'Neutral' ? '' : ' · latch $latchedSide'}',
           style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.25),
         ),
+        if (actionable && top != null) ...[
+          const SizedBox(height: 2),
+          Text(
+            '${top!.pair} · ${ExnessPairs.groupOf(top!.pair)} · '
+            'Big buy ${MoneyFormat.usd(top!.buyUsd)} / '
+            'Big sell ${MoneyFormat.usd(top!.sellUsd)}',
+            style: const TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.25),
+          ),
+        ],
         const SizedBox(height: 2),
         Text(
-          'Top-3 agree $topAgree/3 · group $groupAgree · only TAKE on A/B · '
-          'holds ~$holdMinutes min · flip needs ~75% clearer opposite, 3x',
+          'Top-3 $topAgree/3 · group $groupAgree · session $sessionQuality/10 · '
+          'TAKE needs 2 confirms · holds ~$holdMinutes min · flip 3x + 10m cool-down',
           style: const TextStyle(color: AppTheme.accent, fontSize: 11),
         ),
+        if (!actionable && reason.isNotEmpty) ...[
+          const SizedBox(height: 2),
+          Text(
+            reason,
+            style: const TextStyle(color: AppTheme.muted, fontSize: 11),
+          ),
+        ],
         if (error != null)
           Text(error!, style: const TextStyle(color: AppTheme.sell, fontSize: 11)),
       ],
@@ -374,12 +400,12 @@ class _FocusStrip extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Best trade setups first · A/B aligned with today focus',
+            'Best trade setups first · A+/A/B aligned with today focus',
             style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
           ),
           const SizedBox(height: 2),
           const Text(
-            'Trade A/B only. Skip C/WAIT and anything against today focus.',
+            'Trade A+/A/B only. Skip C/WAIT, battles, and against-focus pairs.',
             style: TextStyle(color: AppTheme.muted, fontSize: 11),
           ),
           const SizedBox(height: 8),

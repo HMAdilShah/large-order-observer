@@ -75,20 +75,30 @@ class ObserverController extends ChangeNotifier {
   String _focusGrade = 'WAIT';
   String _pendingSide = '';
   int _pendingCount = 0;
+  String _entryPendingSide = '';
+  int _entryPendingCount = 0;
+  int _flipCooldownUntil = 0;
+  bool _setupReady = false;
   String _decisionReason = 'Warming up';
+  String _instruction = 'Warming up';
   int _topAgree = 0;
   int _groupAgree = 0;
+  int _sessionQuality = 0;
+  bool _battle = false;
 
   String get focusSide => _focusSide;
   String get focusPair => _focusPair;
   int get focusConfidence => _focusConfidence;
   String get focusGrade => _focusGrade;
   String get decisionReason => _decisionReason;
+  String get instruction => _instruction;
   int get topAgree => _topAgree;
   int get groupAgree => _groupAgree;
+  int get sessionQuality => _sessionQuality;
+  bool get battle => _battle;
   bool get focusActionable =>
-      _focusGrade != 'WAIT' &&
-      _focusGrade != 'C' &&
+      _setupReady &&
+      DecisionEngine.isTradeGrade(_focusGrade) &&
       DecisionEngine.isActionable(_focusConfidence) &&
       (_focusSide == 'Buy' || _focusSide == 'Sell');
   DateTime? get focusSince =>
@@ -205,7 +215,7 @@ class ObserverController extends ChangeNotifier {
       final grade = DecisionEngine.gradeFor(confidence);
       final aligned = direction == _focusSide &&
           (_focusSide == 'Buy' || _focusSide == 'Sell');
-      final reason = grade == 'WAIT' || grade == 'C'
+      final reason = !DecisionEngine.isTradeGrade(grade)
           ? 'Skip — edge too thin'
           : !aligned && _focusSide != 'Neutral'
               ? 'Against today focus — skip'
@@ -225,10 +235,10 @@ class ObserverController extends ChangeNotifier {
       );
     }).toList();
 
-    // Best aligned A/B setups first so the top cards are tradeable.
+    // Best aligned A+/A/B setups first so the top cards are tradeable.
     alerts.sort((a, b) {
-      final aOk = a.grade == 'A' || a.grade == 'B' ? 1 : 0;
-      final bOk = b.grade == 'A' || b.grade == 'B' ? 1 : 0;
+      final aOk = DecisionEngine.isTradeGrade(a.grade) ? 1 : 0;
+      final bOk = DecisionEngine.isTradeGrade(b.grade) ? 1 : 0;
       if (bOk != aOk) return bOk.compareTo(aOk);
       final aAlign =
           a.direction == _focusSide && _focusSide != 'Neutral' ? 1 : 0;
@@ -237,6 +247,18 @@ class ObserverController extends ChangeNotifier {
       if (bAlign != aAlign) return bAlign.compareTo(aAlign);
       return b.confidence.compareTo(a.confidence);
     });
+
+    final tradeable = alerts
+        .where(
+          (a) =>
+              DecisionEngine.isTradeGrade(a.grade) &&
+              (a.direction == _focusSide || _focusSide == 'Neutral'),
+        )
+        .toList();
+    if (tradeable.isNotEmpty) {
+      final rest = alerts.where((a) => !tradeable.contains(a)).toList();
+      return [...tradeable, ...rest];
+    }
     return alerts;
   }
 
@@ -375,6 +397,25 @@ class ObserverController extends ChangeNotifier {
     _decisionReason = decision.reason;
     _topAgree = decision.topAgree;
     _groupAgree = decision.groupAgree;
+    _sessionQuality = decision.sessionQuality;
+    _battle = decision.battle;
+
+    // Entry confirmation: need 2 consecutive actionable polls before TAKE.
+    if (decision.actionable &&
+        decision.side != 'Neutral' &&
+        decision.pair != null) {
+      if (_entryPendingSide == decision.side) {
+        _entryPendingCount += 1;
+      } else {
+        _entryPendingSide = decision.side;
+        _entryPendingCount = 1;
+      }
+    } else {
+      _entryPendingSide = '';
+      _entryPendingCount = 0;
+    }
+    final entryConfirmed =
+        _entryPendingCount >= DecisionEngine.entryConfirmsNeeded;
 
     if (_heldRank.isEmpty && decision.rankedPairs.isNotEmpty) {
       _heldRank = decision.rankedPairs;
@@ -382,16 +423,50 @@ class ObserverController extends ChangeNotifier {
     }
 
     if (_focusSide == 'Neutral' || _focusPair.isEmpty) {
-      if (decision.actionable &&
-          decision.side != 'Neutral' &&
-          decision.pair != null) {
+      if (entryConfirmed && decision.pair != null) {
         _focusSide = decision.side;
         _focusPair = decision.pair!;
         _focusSince = now;
+        _setupReady = true;
         _pendingSide = '';
         _pendingCount = 0;
+        _instruction = DecisionEngine.buildInstruction(
+          actionable: true,
+          side: _focusSide,
+          pair: _focusPair,
+          grade: _focusGrade,
+          reason: _decisionReason,
+        );
+      } else {
+        _setupReady = false;
+        _instruction = entryConfirmed
+            ? decision.instruction
+            : decision.actionable
+                ? 'Almost ready — confirming ${decision.side} once more'
+                : decision.instruction;
       }
       return;
+    }
+
+    // Keep TAKE only while live setup remains strong on the latched side.
+    _setupReady = decision.actionable &&
+        decision.side == _focusSide &&
+        !_battle &&
+        now >= _flipCooldownUntil;
+    if (_setupReady) {
+      _instruction = DecisionEngine.buildInstruction(
+        actionable: true,
+        side: _focusSide,
+        pair: _focusPair,
+        grade: _focusGrade,
+        reason: _decisionReason,
+      );
+    } else if (decision.battle) {
+      _instruction = 'Do nothing now — two-sided battle';
+    } else if (decision.side == _focusSide) {
+      _instruction = 'Hold idea, but wait — $_decisionReason';
+    } else {
+      _instruction = decision.instruction;
     }
 
     // Upgrade focus pair only after hold + clearly better same-side quality.
@@ -431,9 +506,13 @@ class ObserverController extends ChangeNotifier {
       margin: DecisionEngine.flipMargin,
     );
     final heldLongEnough = now - _focusSince >= _holdMs;
+    final cooledDown = now >= _flipCooldownUntil;
     final oppositeDecisionOk =
-        decision.side == opposite && decision.actionable;
-    if (oppositeClear == opposite && heldLongEnough && oppositeDecisionOk) {
+        decision.side == opposite && decision.actionable && entryConfirmed;
+    if (oppositeClear == opposite &&
+        heldLongEnough &&
+        cooledDown &&
+        oppositeDecisionOk) {
       if (_pendingSide == opposite) {
         _pendingCount += 1;
       } else {
@@ -443,9 +522,18 @@ class ObserverController extends ChangeNotifier {
       if (_pendingCount >= DecisionEngine.flipConfirmsNeeded) {
         _focusSide = opposite;
         _focusSince = now;
+        _flipCooldownUntil = now + DecisionEngine.flipCooldownMs;
         _pendingSide = '';
         _pendingCount = 0;
+        _setupReady = true;
         if (decision.pair != null) _focusPair = decision.pair!;
+        _instruction = DecisionEngine.buildInstruction(
+          actionable: true,
+          side: _focusSide,
+          pair: _focusPair,
+          grade: _focusGrade,
+          reason: _decisionReason,
+        );
       }
     } else {
       _pendingSide = '';
@@ -605,7 +693,8 @@ class ObserverController extends ChangeNotifier {
   String _buildViewFingerprint() {
     final buf = StringBuffer()
       ..write('$_focusSide|$_focusPair|$_focusGrade|$_focusConfidence|')
-      ..write('$_decisionReason|$_topAgree|$_groupAgree|')
+      ..write('$_decisionReason|$_instruction|$_topAgree|$_groupAgree|')
+      ..write('$_sessionQuality|$_battle|$_setupReady|')
       ..write('${_heldRank.join(",")}|')
       ..write('$coveredPairs|')
       ..write('${Moneyish.usd(_focusBuy)}|${Moneyish.usd(_focusSell)}|');

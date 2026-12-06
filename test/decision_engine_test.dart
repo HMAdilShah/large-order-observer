@@ -13,13 +13,19 @@ void main() {
     expect(DecisionEngine.clearSide(70000, 15000), 'Neutral');
   });
 
-  test('grades actionable confidence', () {
-    expect(DecisionEngine.gradeFor(85), 'A');
-    expect(DecisionEngine.gradeFor(70), 'B');
-    expect(DecisionEngine.gradeFor(55), 'C');
-    expect(DecisionEngine.gradeFor(40), 'WAIT');
-    expect(DecisionEngine.isActionable(68), isTrue);
-    expect(DecisionEngine.isActionable(60), isFalse);
+  test('detects two-sided battle', () {
+    expect(DecisionEngine.isBattle(300000, 280000), isTrue);
+    expect(DecisionEngine.isBattle(800000, 200000), isFalse);
+  });
+
+  test('grades include A+', () {
+    expect(DecisionEngine.gradeFor(90), 'A+');
+    expect(DecisionEngine.gradeFor(82), 'A');
+    expect(DecisionEngine.gradeFor(73), 'B');
+    expect(DecisionEngine.isTradeGrade('A+'), isTrue);
+    expect(DecisionEngine.isTradeGrade('C'), isFalse);
+    expect(DecisionEngine.isActionable(72), isTrue);
+    expect(DecisionEngine.isActionable(70), isFalse);
   });
 
   test('ranks agreeing clear pairs ahead of opposing volume', () {
@@ -42,14 +48,14 @@ void main() {
     expect(ranked.first.pair, 'XAUUSD');
   });
 
-  test('book side stays Neutral when size-weighted votes disagree', () {
+  test('book side stays Neutral in battle', () {
     final side = DecisionEngine.bookSide(
-      buyUsd: 900000,
-      sellUsd: 400000,
-      buyFlowVotes: 100000,
-      sellFlowVotes: 800000,
+      buyUsd: 320000,
+      sellUsd: 300000,
+      buyFlowVotes: 320000,
+      sellFlowVotes: 300000,
       buyPairVotes: 3,
-      sellPairVotes: 1,
+      sellPairVotes: 2,
     );
     expect(side, 'Neutral');
   });
@@ -70,16 +76,16 @@ void main() {
       sellUsd: 500000,
       rows: rows,
       held: held,
+      now: DateTime.utc(2026, 3, 6, 13),
     );
-    // One buy metal vs many strong sell FX — do not TAKE.
     expect(decision.actionable, isFalse);
   });
 
   test('evaluate takes clean aligned market', () {
     final rows = [
-      PairVolumeStat(pair: 'XAUUSD', buyUsd: 700000, sellUsd: 150000, dayVolumeUsd: 3e9),
-      PairVolumeStat(pair: 'XAGUSD', buyUsd: 450000, sellUsd: 100000, dayVolumeUsd: 1e9),
-      PairVolumeStat(pair: 'XPTUSD', buyUsd: 300000, sellUsd: 80000, dayVolumeUsd: 5e8),
+      PairVolumeStat(pair: 'XAUUSD', buyUsd: 700000, sellUsd: 120000, dayVolumeUsd: 3e9),
+      PairVolumeStat(pair: 'XAGUSD', buyUsd: 450000, sellUsd: 90000, dayVolumeUsd: 1e9),
+      PairVolumeStat(pair: 'XPTUSD', buyUsd: 300000, sellUsd: 70000, dayVolumeUsd: 5e8),
     ];
     final held = {
       for (final row in rows)
@@ -87,13 +93,15 @@ void main() {
     };
     final decision = DecisionEngine.evaluate(
       buyUsd: 1600000,
-      sellUsd: 350000,
+      sellUsd: 280000,
       rows: rows,
       held: held,
+      now: DateTime.utc(2026, 3, 6, 13),
     );
     expect(decision.side, 'Buy');
     expect(decision.actionable, isTrue);
-    expect(decision.grade == 'A' || decision.grade == 'B', isTrue);
+    expect(DecisionEngine.isTradeGrade(decision.grade), isTrue);
     expect(decision.pair, isNotNull);
+    expect(decision.instruction, contains('Do this now'));
   });
 }

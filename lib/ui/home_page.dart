@@ -14,6 +14,7 @@ import '../services/money_format.dart';
 import '../services/pair_memory.dart';
 import '../state/observer_controller.dart';
 import '../theme/app_theme.dart';
+import 'pending_magnets_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.controller});
@@ -118,6 +119,14 @@ class _HomePageState extends State<HomePage> {
     return AppTheme.muted;
   }
 
+  void _openPendingMagnets() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PendingMagnetsPage(controller: c),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final direction = c.overallDirection;
@@ -127,7 +136,9 @@ class _HomePageState extends State<HomePage> {
     final held = c.focusSince == null ? null : MoneyFormat.clock(c.focusSince!);
     final confirmed = c.confirmedSetups;
     final confirmedTakes = c.confirmedTakesSoFar;
-    final orders = c.orders.take(24).toList();
+    final orders = c.orders.take(36).toList();
+    final pendingCount = c.listablePendingOrders.length;
+    final parkedCount = c.intentionalPendingOrders.length;
     final rows = c.filteredPairStats(_query);
     final suggestions = _query.isEmpty ? const <String>[] : c.searchPairs(_query);
     final insight =
@@ -195,9 +206,21 @@ class _HomePageState extends State<HomePage> {
                   showInstall: _install.showInstallAction,
                   installBusy: _install.busy,
                   onInstall: _onInstallApp,
+                  onOpenPending: _openPendingMagnets,
+                  pendingParkedCount: parkedCount,
                   narrow: narrow,
                 ),
                 const SizedBox(height: 8),
+                if (c.focusActionable)
+                  _ReadyAttentionStrip(
+                    side: c.latchedSide,
+                    pair: c.focusPair,
+                    grade: c.focusGrade,
+                    confidence: c.focusConfidence,
+                    instruction: c.instruction,
+                    dirColor: _dirColor,
+                  ),
+                if (c.focusActionable) const SizedBox(height: 8),
                 _ConfirmedFocusPanel(
                   actionable: c.focusActionable,
                   confirming: c.isConfirming,
@@ -215,17 +238,12 @@ class _HomePageState extends State<HomePage> {
                   narrow: narrow,
                   onSelectPair: _selectPair,
                 ),
-              if (c.liveAlerts.where((a) => a.isTake).isNotEmpty) ...[
                 const SizedBox(height: 8),
-                _AlertStack(
-                  alerts: c.liveAlerts.where((a) => a.isTake).toList(),
-                  fallbackText: null,
-                  dirColor: _dirColor,
-                  onDismissOne: c.dismissLiveAlert,
-                  onDismissAll: c.dismissAllLiveAlerts,
-                  onOpenPair: _selectPair,
+                _PendingNavButton(
+                  count: pendingCount,
+                  parkedCount: parkedCount,
+                  onOpen: _openPendingMagnets,
                 ),
-              ],
                 if (showLoadBar) ...[
                   const SizedBox(height: 8),
                   _LoadStatusBar(
@@ -731,6 +749,8 @@ class _DecisionBar extends StatelessWidget {
     required this.showInstall,
     required this.installBusy,
     required this.onInstall,
+    required this.onOpenPending,
+    required this.pendingParkedCount,
     required this.narrow,
   });
 
@@ -765,6 +785,8 @@ class _DecisionBar extends StatelessWidget {
   final bool showInstall;
   final bool installBusy;
   final VoidCallback onInstall;
+  final VoidCallback onOpenPending;
+  final int pendingParkedCount;
   final bool narrow;
 
   @override
@@ -865,6 +887,28 @@ class _DecisionBar extends StatelessWidget {
     final actions = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        TextButton.icon(
+          onPressed: onOpenPending,
+          icon: const Icon(Icons.layers_outlined, size: 16),
+          label: Text(
+            narrow
+                ? (pendingParkedCount > 0
+                    ? 'Pending $pendingParkedCount'
+                    : 'Pending')
+                : (pendingParkedCount > 0
+                    ? 'Pending · $pendingParkedCount aged'
+                    : 'Pending'),
+          ),
+          style: TextButton.styleFrom(
+            foregroundColor: AppTheme.accent,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            visualDensity: VisualDensity.compact,
+            textStyle: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 12,
+            ),
+          ),
+        ),
         if (showInstall) ...[
           TextButton.icon(
             onPressed: installBusy ? null : onInstall,
@@ -963,136 +1007,6 @@ class _DecisionBar extends StatelessWidget {
   }
 }
 
-class _AlertStack extends StatelessWidget {
-  const _AlertStack({
-    required this.alerts,
-    required this.fallbackText,
-    required this.dirColor,
-    required this.onDismissOne,
-    required this.onDismissAll,
-    required this.onOpenPair,
-  });
-
-  final List<LiveAlert> alerts;
-  final String? fallbackText;
-  final Color Function(String) dirColor;
-  final ValueChanged<String> onDismissOne;
-  final VoidCallback onDismissAll;
-  final ValueChanged<String> onOpenPair;
-
-  @override
-  Widget build(BuildContext context) {
-    final rows = alerts.isNotEmpty
-        ? alerts.take(5).toList()
-        : [
-            if (fallbackText != null)
-              LiveAlert(
-                id: 'fallback',
-                title: fallbackText!,
-                detail: 'Tap Allow alerts if browser prompts were missed',
-                side: 'Neutral',
-                pair: '',
-                grade: 'ALERT',
-                confidence: 0,
-                at: DateTime.now(),
-                kind: 'apex',
-              ),
-          ];
-    if (rows.isEmpty) return const SizedBox.shrink();
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
-      decoration: BoxDecoration(
-        color: const Color(0xFF2A1F0A),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppTheme.accent, width: 1.4),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.campaign, color: AppTheme.accent, size: 18),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Latest alerts · ${alerts.length} open · repeats every ~40s until cleared',
-                  style: const TextStyle(
-                    color: AppTheme.accent,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: onDismissAll,
-                style: TextButton.styleFrom(
-                  foregroundColor: AppTheme.accent,
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                ),
-                child: const Text(
-                  'Clear all',
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          for (final alert in rows)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: alert.pair.isEmpty
-                      ? null
-                      : () => onOpenPair(alert.pair),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              alert.title,
-                              style: TextStyle(
-                                color: dirColor(alert.side),
-                                fontWeight: FontWeight.w900,
-                                fontSize: 13,
-                              ),
-                            ),
-                            Text(
-                              '${MoneyFormat.clock(alert.at)} · ${alert.detail}',
-                              style: const TextStyle(
-                                color: AppTheme.muted,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Dismiss',
-                        onPressed: () => onDismissOne(alert.id),
-                        icon: const Icon(
-                          Icons.close,
-                          size: 16,
-                          color: AppTheme.accent,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
 class _ConfirmedTakesPanel extends StatelessWidget {
   const _ConfirmedTakesPanel({
     required this.signals,
@@ -1121,12 +1035,12 @@ class _ConfirmedTakesPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Confirmed TAKEs so far · ${signals.length}',
+            'Ready decisions · last 3h · ${signals.length}',
             style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
           ),
           const SizedBox(height: 2),
           const Text(
-            'Only fully confirmed decisions. Unconfirmed setups are hidden.',
+            'Locked TAKEs only. Older than 3 hours auto-clear from this list.',
             style: TextStyle(color: AppTheme.muted, fontSize: 11),
           ),
           const SizedBox(height: 8),
@@ -1134,7 +1048,7 @@ class _ConfirmedTakesPanel extends StatelessWidget {
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 8),
               child: Text(
-                'No confirmed TAKE yet — wait for the engine to lock one.',
+                'No recent TAKE — wait for a lock, or previous ones timed out.',
                 style: TextStyle(color: AppTheme.muted, fontSize: 12),
               ),
             )
@@ -1294,15 +1208,21 @@ class _ConfirmedFocusPanel extends StatelessWidget {
     final color = actionable ? dirColor(side) : AppTheme.muted;
     final shown = setups.take(narrow ? 3 : 4).toList();
 
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+      padding: EdgeInsets.fromLTRB(
+        14,
+        actionable ? 16 : 12,
+        14,
+        actionable ? 16 : 12,
+      ),
       decoration: BoxDecoration(
-        color: actionable ? color.withValues(alpha: 0.08) : AppTheme.panel,
-        borderRadius: BorderRadius.circular(12),
+        color: actionable ? color.withValues(alpha: 0.12) : AppTheme.panel,
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: actionable ? color : AppTheme.line,
-          width: actionable ? 1.6 : 1,
+          width: actionable ? 2 : 1,
         ),
       ),
       child: Column(
@@ -1310,10 +1230,10 @@ class _ConfirmedFocusPanel extends StatelessWidget {
         children: [
           Text(
             actionable
-                ? 'CONFIRMED FOCUS — trade this'
+                ? 'DO THIS NOW'
                 : confirming
-                    ? 'CONFIRMING — not ready yet'
-                    : 'NO CONFIRMED FOCUS — do nothing',
+                    ? 'Not ready — still confirming'
+                    : 'Wait — no action',
             style: TextStyle(
               color: actionable
                   ? color
@@ -1321,34 +1241,54 @@ class _ConfirmedFocusPanel extends StatelessWidget {
                       ? AppTheme.accent
                       : AppTheme.muted,
               fontWeight: FontWeight.w900,
-              fontSize: narrow ? 14 : 16,
-              letterSpacing: 0.2,
+              fontSize: narrow ? 13 : 14,
+              letterSpacing: 0.6,
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           if (actionable) ...[
             Text(
-              '$side $pair · $grade · $confidence%',
+              side,
               style: TextStyle(
                 color: color,
                 fontWeight: FontWeight.w900,
-                fontSize: narrow ? 20 : 24,
-                height: 1.15,
+                fontSize: narrow ? 28 : 36,
+                height: 1.05,
+                letterSpacing: 0.5,
+              ),
+            ),
+            Text(
+              pair,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w900,
+                fontSize: narrow ? 22 : 28,
+                height: 1.1,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '$grade · $confidence% conviction',
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w800,
+                fontSize: 14,
               ),
             ),
             const SizedBox(height: 4),
             Text(
               instruction,
-              style: TextStyle(
-                color: color,
+              style: const TextStyle(
+                color: AppTheme.text,
                 fontWeight: FontWeight.w700,
                 fontSize: 13,
+                height: 1.3,
               ),
             ),
             if (shown.isNotEmpty) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               const Text(
-                'Confirmed pairs on this side',
+                'Also confirmed on this side',
                 style: TextStyle(
                   color: AppTheme.muted,
                   fontWeight: FontWeight.w700,
@@ -1374,7 +1314,7 @@ class _ConfirmedFocusPanel extends StatelessWidget {
                           ),
                         ),
                         child: Text(
-                          '${shown[i].pair} · ${shown[i].grade} · ${shown[i].confidence}%',
+                          '${shown[i].pair} · ${shown[i].grade}',
                           style: TextStyle(
                             color: dirColor(shown[i].direction),
                             fontWeight: FontWeight.w800,
@@ -1388,24 +1328,27 @@ class _ConfirmedFocusPanel extends StatelessWidget {
             ],
           ] else if (confirming) ...[
             Text(
-              '$confirmingSide · confirm $confirmingCount / $confirmingNeeded',
+              'Quiet — $confirmingSide $confirmingCount/$confirmingNeeded',
               style: const TextStyle(
                 color: AppTheme.accent,
-                fontWeight: FontWeight.w900,
-                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                fontSize: 15,
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              reason.isEmpty
-                  ? 'Waiting for consecutive confirms before TAKE locks.'
-                  : reason,
-              style: const TextStyle(color: AppTheme.muted, fontSize: 12),
+            const Text(
+              'No sound until TAKE locks. Do nothing until then.',
+              style: TextStyle(color: AppTheme.muted, fontSize: 12),
             ),
           ] else ...[
             const Text(
-              'Ignore unconfirmed cards and noise. When a TAKE locks, it appears here only.',
-              style: TextStyle(color: AppTheme.muted, fontSize: 12, height: 1.35),
+              'Sound and notifications fire only when a TAKE is confirmed.',
+              style: TextStyle(
+                color: AppTheme.muted,
+                fontSize: 13,
+                height: 1.35,
+                fontWeight: FontWeight.w600,
+              ),
             ),
             if (reason.isNotEmpty) ...[
               const SizedBox(height: 4),
@@ -1582,6 +1525,180 @@ class _PairBoard extends StatelessWidget {
   }
 }
 
+class _ReadyAttentionStrip extends StatefulWidget {
+  const _ReadyAttentionStrip({
+    required this.side,
+    required this.pair,
+    required this.grade,
+    required this.confidence,
+    required this.instruction,
+    required this.dirColor,
+  });
+
+  final String side;
+  final String pair;
+  final String grade;
+  final int confidence;
+  final String instruction;
+  final Color Function(String) dirColor;
+
+  @override
+  State<_ReadyAttentionStrip> createState() => _ReadyAttentionStripState();
+}
+
+class _ReadyAttentionStripState extends State<_ReadyAttentionStrip>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulse = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = widget.dirColor(widget.side);
+    return AnimatedBuilder(
+      animation: _pulse,
+      builder: (context, child) {
+        final t = _pulse.value;
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.14 + (t * 0.12)),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: color, width: 2 + t),
+            boxShadow: [
+              BoxShadow(
+                color: color.withValues(alpha: 0.25 + t * 0.25),
+                blurRadius: 10 + t * 12,
+                spreadRadius: t * 1.5,
+              ),
+            ],
+          ),
+          child: child,
+        );
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '⚠ ATTENTION · TAKE READY · ACT NOW',
+            style: TextStyle(
+              color: color,
+              fontWeight: FontWeight.w900,
+              fontSize: 13,
+              letterSpacing: 0.5,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${widget.side} ${widget.pair} · ${widget.grade} · ${widget.confidence}%',
+            style: TextStyle(
+              color: color,
+              fontWeight: FontWeight.w900,
+              fontSize: 18,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            widget.instruction,
+            style: const TextStyle(
+              color: AppTheme.text,
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PendingNavButton extends StatelessWidget {
+  const _PendingNavButton({
+    required this.count,
+    required this.parkedCount,
+    required this.onOpen,
+  });
+
+  final int count;
+  final int parkedCount;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final subtitle = count > 0
+        ? '$count large walls'
+            '${parkedCount > 0 ? ' · $parkedCount aged' : ''}'
+        : 'Large resting buy/sell walls by price';
+    return Material(
+      color: AppTheme.panel,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onOpen,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: parkedCount > 0 ? AppTheme.accent : AppTheme.line,
+              width: parkedCount > 0 ? 1.4 : 1,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.layers_outlined,
+                color: parkedCount > 0 ? AppTheme.accent : AppTheme.muted,
+                size: 20,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Hidden pending orders',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13,
+                      ),
+                    ),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        color:
+                            parkedCount > 0 ? AppTheme.accent : AppTheme.muted,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, color: AppTheme.muted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _BigOrderStrip extends StatelessWidget {
   const _BigOrderStrip({
     required this.orders,
@@ -1605,7 +1722,7 @@ class _BigOrderStrip extends StatelessWidget {
           const Padding(
             padding: EdgeInsets.fromLTRB(10, 8, 10, 2),
             child: Text(
-              'BIG BUY / BIG SELL NOW',
+              'BIG BUY / BIG SELL · WALLS + FILLS',
               style: TextStyle(
                 fontWeight: FontWeight.w800,
                 fontSize: 12,
@@ -1616,7 +1733,7 @@ class _BigOrderStrip extends StatelessWidget {
           const Padding(
             padding: EdgeInsets.fromLTRB(10, 0, 10, 6),
             child: Text(
-              'Money waiting as buy or sell orders right now.',
+              'Resting walls + recent large fills (fills often lead the move).',
               style: TextStyle(color: AppTheme.muted, fontSize: 11),
             ),
           ),
@@ -1633,69 +1750,73 @@ class _BigOrderStrip extends StatelessWidget {
                     controller: scrollController,
                     thumbVisibility: kIsWeb,
                     child: ListView.builder(
-                    controller: scrollController,
-                    primary: false,
-                    physics: const AlwaysScrollableScrollPhysics(
-                      parent: ClampingScrollPhysics(),
-                    ),
-                    itemCount: orders.length,
-                    itemExtent: 32,
-                    itemBuilder: (context, index) {
-                      final order = orders[index];
-                      final color =
-                          order.isBuy ? AppTheme.buy : AppTheme.sell;
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              flex: 3,
-                              child: Text(
-                                order.pair,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12,
+                      controller: scrollController,
+                      primary: false,
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: ClampingScrollPhysics(),
+                      ),
+                      itemCount: orders.length,
+                      itemExtent: 32,
+                      itemBuilder: (context, index) {
+                        final order = orders[index];
+                        final color =
+                            order.isBuy ? AppTheme.buy : AppTheme.sell;
+                        final isFill = order.status == OrderStatus.filled ||
+                            order.source == 'fill' ||
+                            order.source == 'whalefill';
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                flex: 3,
+                                child: Text(
+                                  '${order.pair}${isFill ? ' ·F' : ''}',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 12,
+                                    color: isFill ? color : AppTheme.text,
+                                  ),
                                 ),
                               ),
-                            ),
-                            Expanded(
-                              child: Text(
-                                order.isBuy ? 'BUY' : 'SELL',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: color,
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 11,
+                              Expanded(
+                                child: Text(
+                                  order.isBuy ? 'BUY' : 'SELL',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: color,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 11,
+                                  ),
                                 ),
                               ),
-                            ),
-                            Expanded(
-                              flex: 2,
-                              child: Text(
-                                MoneyFormat.usd(order.displayUsd),
-                                textAlign: TextAlign.right,
-                                style: TextStyle(
-                                  color: color,
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 12,
+                              Expanded(
+                                flex: 2,
+                                child: Text(
+                                  MoneyFormat.usd(order.displayUsd),
+                                  textAlign: TextAlign.right,
+                                  style: TextStyle(
+                                    color: color,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 12,
+                                  ),
                                 ),
                               ),
-                            ),
-                            Expanded(
-                              flex: 2,
-                              child: Text(
-                                MoneyFormat.price(order.price),
-                                textAlign: TextAlign.right,
-                                style: const TextStyle(
-                                  color: AppTheme.muted,
-                                  fontSize: 11,
+                              Expanded(
+                                flex: 2,
+                                child: Text(
+                                  MoneyFormat.price(order.price),
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(
+                                    color: AppTheme.muted,
+                                    fontSize: 11,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
+                            ],
+                          ),
+                        );
+                      },
                     ),
                   ),
           ),

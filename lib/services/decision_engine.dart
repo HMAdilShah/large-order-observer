@@ -42,32 +42,32 @@ class DecisionEngine {
   /// ~20 min latch.
   static const holdMs = 20 * 60 * 1000;
 
-  /// Clear edge: side A at least 55% larger than side B.
-  static const clearMargin = 1.55;
+  /// Clear edge: side A at least 40% larger than side B.
+  static const clearMargin = 1.40;
 
   /// Flips need a still clearer opposite edge.
-  static const flipMargin = 1.80;
+  static const flipMargin = 1.65;
 
   /// Ignore tiny books for direction.
-  static const minBookUsd = 100000.0;
+  static const minBookUsd = 75000.0;
 
   /// Lead pair must have meaningful today volume.
-  static const minLeadDayVolume = 5e7;
+  static const minLeadDayVolume = 2e7;
 
   /// Entry needs lead pair conviction at least this high.
-  static const minLeadConviction = 70;
+  static const minLeadConviction = 62;
 
-  /// Overall TAKE threshold (grade B+).
-  static const actionableScore = 72;
+  /// Overall TAKE threshold.
+  static const actionableScore = 64;
 
   /// Opposite confirms before flip.
   static const flipConfirmsNeeded = 3;
 
   /// Fresh TAKE needs this many consecutive actionable polls.
-  static const entryConfirmsNeeded = 3;
+  static const entryConfirmsNeeded = 2;
 
   /// Very strong setups can TAKE after two confirms.
-  static const fastEntryScore = 88;
+  static const fastEntryScore = 80;
   static const fastEntryConfirms = 2;
 
   /// After a flip, block new opposite flips for this long.
@@ -354,6 +354,8 @@ class DecisionEngine {
     DateTime? now,
     Map<String, String> learned = const {},
     Map<String, int> learnedHours = const {},
+    double filledBuyUsd = 0,
+    double filledSellUsd = 0,
   }) {
     final battle = isBattle(buyUsd, sellUsd);
     final session = sessionQuality(now);
@@ -573,6 +575,23 @@ class DecisionEngine {
         reason = 'Live side fights 48h learned lean';
       }
 
+      // Recent filled large orders: market often continues that way.
+      final filledSide = clearSide(
+        filledBuyUsd,
+        filledSellUsd,
+        margin: 1.25,
+      );
+      final filledTotal = filledBuyUsd + filledSellUsd;
+      if (filledTotal >= minBookUsd) {
+        if (filledSide == rawSide) {
+          confidence += filledTotal >= 400000 ? 14 : 10;
+          reason = 'Recent large fills agree with $rawSide';
+        } else if (filledSide != 'Neutral' && filledSide != rawSide) {
+          confidence -= 12;
+          reason = 'Recent large fills fight the resting book';
+        }
+      }
+
       // Session quality: soft boost/penalty, never invents a side alone.
       confidence += (session - 6).clamp(-4, 3);
       if (session <= 4) {
@@ -600,9 +619,11 @@ class DecisionEngine {
           leadLiquidityOk &&
           concentrationOk &&
           leadSide == rawSide) {
-        reason = groupAgree >= 2
-            ? 'Clean ${rawSide.toLowerCase()} · group + top pairs agree'
-            : 'Clean ${rawSide.toLowerCase()} · book, breadth, and lead agree';
+        reason = filledSide == rawSide && filledTotal >= minBookUsd
+            ? 'Clean ${rawSide.toLowerCase()} · recent large fills + book agree'
+            : groupAgree >= 2
+                ? 'Clean ${rawSide.toLowerCase()} · group + top pairs agree'
+                : 'Clean ${rawSide.toLowerCase()} · book, breadth, and lead agree';
       } else if (reason == 'Edge too thin — wait') {
         reason = 'Setup forming — need cleaner agreement';
       }
@@ -619,7 +640,7 @@ class DecisionEngine {
         leadLiquidityOk &&
         concentrationOk &&
         liquidPairs >= 3 &&
-        dominanceShare(buyUsd, sellUsd) >= 0.62;
+        dominanceShare(buyUsd, sellUsd) >= 0.58;
 
     final instruction = buildInstruction(
       actionable: actionable,

@@ -24,10 +24,10 @@ void main() {
     expect(DecisionEngine.gradeFor(74), 'B');
     expect(DecisionEngine.isTradeGrade('A+'), isTrue);
     expect(DecisionEngine.isTradeGrade('C'), isFalse);
-    expect(DecisionEngine.isActionable(72), isTrue);
-    expect(DecisionEngine.isActionable(68), isFalse);
+    expect(DecisionEngine.isActionable(64), isTrue);
+    expect(DecisionEngine.isActionable(60), isFalse);
     expect(DecisionEngine.entryConfirmsFor(90), 2);
-    expect(DecisionEngine.entryConfirmsFor(74), 3);
+    expect(DecisionEngine.entryConfirmsFor(70), 2);
   });
 
   test('ranks agreeing clear pairs ahead of opposing volume', () {

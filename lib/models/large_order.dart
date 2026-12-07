@@ -15,6 +15,7 @@ class LargeOrder {
     this.exchange = 'Hyperliquid',
     this.status = OrderStatus.open,
     this.source = 'hyperliquid',
+    this.markPx = 0,
   });
 
   final String id;
@@ -28,6 +29,8 @@ class LargeOrder {
   final String exchange;
   final OrderStatus status;
   final String source;
+  /// Mark/mid when the wall was scanned — used for distance-to-magnet.
+  final double markPx;
 
   double get displayUsd => filledUsd > 0 ? filledUsd : sizeUsd;
 
@@ -37,6 +40,7 @@ class LargeOrder {
     double? filledUsd,
     OrderStatus? status,
     DateTime? at,
+    double? markPx,
   }) {
     return LargeOrder(
       id: id,
@@ -50,6 +54,7 @@ class LargeOrder {
       exchange: exchange,
       status: status ?? this.status,
       source: source,
+      markPx: markPx ?? this.markPx,
     );
   }
 
@@ -65,6 +70,7 @@ class LargeOrder {
         'exchange': exchange,
         'status': status.name,
         'source': source,
+        'markPx': markPx,
       };
 
   factory LargeOrder.fromJson(Map<String, dynamic> json) {
@@ -85,6 +91,7 @@ class LargeOrder {
         orElse: () => OrderStatus.open,
       ),
       source: '${json['source'] ?? 'hyperliquid'}',
+      markPx: (json['markPx'] as num?)?.toDouble() ?? 0,
     );
   }
 }

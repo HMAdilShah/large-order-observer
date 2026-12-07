@@ -1,23 +1,36 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:large_order_observer/services/apex_signal_log.dart';
 
+ApexSignal _take({required int atMs, String pair = 'XAUUSD'}) {
+  return ApexSignal(
+    pair: pair,
+    side: 'Buy',
+    confidence: 80,
+    grade: 'A',
+    buyUsd: 1,
+    sellUsd: 0,
+    dayVolumeUsd: 1,
+    atMs: atMs,
+    source: 'take',
+  );
+}
+
 void main() {
-  test('records new A+ and dedupes same lean inside window', () {
+  test('rejects and clears takes older than 3 hours', () {
     final log = ApexSignalLog();
-    final first = ApexSignal(
-      pair: 'XAUUSD',
-      side: 'Sell',
-      confidence: 90,
-      grade: 'A+',
-      buyUsd: 1e5,
-      sellUsd: 6e5,
-      dayVolumeUsd: 1e9,
-      atMs: DateTime.now().millisecondsSinceEpoch,
-      source: 'setup',
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    expect(
+      log.record(
+        _take(atMs: now - ApexSignalLog.takeRetentionMs - 60 * 1000),
+      ),
+      isFalse,
     );
-    expect(log.record(first), isTrue);
-    expect(log.record(first), isFalse);
-    expect(log.items.length, 1);
-    expect(log.items.first.pair, 'XAUUSD');
+    expect(log.confirmedTakes, isEmpty);
+
+    expect(log.record(_take(atMs: now - 20 * 60 * 1000)), isTrue);
+    expect(log.confirmedTakes, hasLength(1));
+
+    expect(ApexSignalLog.takeRetentionMs, 3 * 60 * 60 * 1000);
   });
 }

@@ -12,6 +12,7 @@ import '../services/decision_engine.dart';
 import '../services/money_format.dart';
 import '../services/notification_service.dart';
 import '../services/pair_memory.dart';
+import '../services/pending_magnet_log.dart';
 import '../services/sound_service.dart';
 
 typedef Moneyish = MoneyFormat;
@@ -78,6 +79,7 @@ class ObserverController extends ChangeNotifier {
   final SoundService _sounds;
   final PairMemoryStore _memory = PairMemoryStore();
   final ApexSignalLog _apexLog = ApexSignalLog();
+  final PendingMagnetLog _pendingMagnets = PendingMagnetLog();
 
   final Map<String, LargeOrder> _orders = {};
   final Set<String> _seenIds = {};
@@ -187,9 +189,22 @@ class ObserverController extends ChangeNotifier {
         .toList();
   }
 
-  /// Confirmed TAKE history only (not unconfirmed A+ noise).
-  List<ApexSignal> get confirmedTakesSoFar =>
-      _apexLog.items.where((s) => s.source == 'take').toList();
+  /// Confirmed TAKEs still inside the short ready-window (auto-clears).
+  List<ApexSignal> get confirmedTakesSoFar => _apexLog.confirmedTakes;
+
+  /// Resting price magnets ranked for decisions (large + long-lived + far).
+  List<PendingMagnet> get hiddenPendingOrders => _pendingMagnets.items;
+
+  /// All large still-waiting pending walls (loose list for the pending page).
+  List<PendingMagnet> get listablePendingOrders => _pendingMagnets.listable;
+
+  /// Aged / parked magnets for nav badges.
+  List<PendingMagnet> get intentionalPendingOrders =>
+      _pendingMagnets.intentional;
+
+  /// Magnets price is closing in on.
+  List<PendingMagnet> get approachingPendingOrders =>
+      _pendingMagnets.approaching;
 
   List<LargeOrder> get orders {
     final byId = {for (final order in _orders.values) order.id: order};
@@ -482,6 +497,30 @@ class ObserverController extends ChangeNotifier {
     final learnedHours = <String, int>{
       for (final pair in learned.keys) pair: _memory.learnedHoursOf(pair),
     };
+    // Weight recent fills more heavily — executed size leads direction.
+    var filledBuy = 0.0;
+    var filledSell = 0.0;
+    for (final order in _orders.values) {
+      if (order.status != OrderStatus.filled &&
+          order.source != 'fill' &&
+          order.source != 'whalefill') {
+        continue;
+      }
+      final ageMs = now - order.at.millisecondsSinceEpoch;
+      if (ageMs < 0 || ageMs > 45 * 60 * 1000) continue;
+      // Fresh fills count more than older ones in the window.
+      final weight = ageMs < 10 * 60 * 1000
+          ? 1.35
+          : ageMs < 20 * 60 * 1000
+              ? 1.15
+              : 1.0;
+      final usd = order.displayUsd * weight;
+      if (order.isBuy) {
+        filledBuy += usd;
+      } else {
+        filledSell += usd;
+      }
+    }
     final decision = DecisionEngine.evaluate(
       buyUsd: buy,
       sellUsd: sell,
@@ -491,6 +530,8 @@ class ObserverController extends ChangeNotifier {
       heldMs: heldMs,
       learned: learned,
       learnedHours: learnedHours,
+      filledBuyUsd: filledBuy,
+      filledSellUsd: filledSell,
     );
 
     _focusConfidence = decision.confidence;
@@ -664,7 +705,6 @@ class ObserverController extends ChangeNotifier {
         confidence: _focusConfidence,
         grade: _focusGrade,
         source: 'take',
-        notify: false,
       );
     }
     if (!ready) {
@@ -678,12 +718,23 @@ class ObserverController extends ChangeNotifier {
 
   Future<void> _fireTakeAlert() async {
     await _ensureAlertPermission();
+    // Triple burst so a ready TAKE is hard to ignore.
     unawaited(_sounds.playActionAlert(isBuy: _focusSide == 'Buy'));
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 900), () {
+      unawaited(_sounds.playActionAlert(isBuy: _focusSide == 'Buy'));
+    }));
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 1800), () {
+      unawaited(_sounds.playNag(isBuy: _focusSide == 'Buy'));
+    }));
     _notifications.showAction(
       side: _focusSide,
       pair: _focusPair,
       grade: _focusGrade,
       confidence: _focusConfidence,
+    );
+    _notifications.flashTitle(
+      '⚠ TAKE NOW · $_focusSide $_focusPair',
+      seconds: 30,
     );
     _pushLiveAlert(
       LiveAlert(
@@ -702,9 +753,12 @@ class ObserverController extends ChangeNotifier {
   }
 
   void _pushLiveAlert(LiveAlert alert) {
+    // Only confirmed TAKE alerts are kept in the live stack.
+    if (!alert.isTake) return;
     _liveAlerts.removeWhere(
       (a) => a.pair == alert.pair && a.side == alert.side && a.kind == alert.kind,
     );
+    _liveAlerts.removeWhere((a) => !a.isTake);
     _liveAlerts.insert(0, alert);
     if (_liveAlerts.length > 8) {
       _liveAlerts.removeRange(8, _liveAlerts.length);
@@ -750,52 +804,31 @@ class ObserverController extends ChangeNotifier {
 
   void _armNagTimer() {
     _nagTimer?.cancel();
-    _nagTimer = Timer.periodic(const Duration(seconds: 40), (_) {
-      if (!watching) return;
-      if (_liveAlerts.isEmpty && !focusActionable) {
+    // Only nag while a confirmed TAKE is still live — never for setups/A+.
+    _nagTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      if (!watching || !focusActionable) {
         _nagTimer?.cancel();
         _nagTimer = null;
         return;
       }
-      final lead = _liveAlerts.isNotEmpty
-          ? _liveAlerts.first
-          : LiveAlert(
-              id: 'active',
-              title: 'TAKE $_focusSide · $_focusPair',
-              detail: 'Still actionable · $_focusGrade $_focusConfidence%',
-              side: _focusSide,
-              pair: _focusPair,
-              grade: _focusGrade,
-              confidence: _focusConfidence,
-              at: DateTime.now(),
-              kind: 'take',
-            );
-      unawaited(_sounds.playNag(isBuy: lead.side == 'Buy'));
-      if (lead.isTake || focusActionable) {
-        _notifications.showAction(
-          side: lead.side,
-          pair: lead.pair,
-          grade: lead.grade,
-          confidence: lead.confidence,
-        );
-      } else {
-        _notifications.showAPlus(
-          side: lead.side,
-          pair: lead.pair,
-          confidence: lead.confidence,
-          buyUsd: 0,
-          sellUsd: 0,
-          grade: lead.grade,
-        );
-      }
-      _notifications.flashTitle(lead.title, seconds: 18);
-      urgentBanner = 'Still open · ${lead.title}';
+      unawaited(_sounds.playNag(isBuy: _focusSide == 'Buy'));
+      unawaited(_sounds.playActionAlert(isBuy: _focusSide == 'Buy'));
+      _notifications.showAction(
+        side: _focusSide,
+        pair: _focusPair,
+        grade: _focusGrade,
+        confidence: _focusConfidence,
+      );
+      _notifications.flashTitle(
+        '⚠ TAKE NOW · $_focusSide $_focusPair',
+        seconds: 22,
+      );
       notifyListeners();
     });
   }
 
   void _stopNagIfIdle() {
-    if (_liveAlerts.isNotEmpty || focusActionable) return;
+    if (focusActionable) return;
     _nagTimer?.cancel();
     _nagTimer = null;
   }
@@ -815,22 +848,12 @@ class ObserverController extends ChangeNotifier {
     _lastNotifyConf[key] = confidence;
   }
 
-  bool _shouldNotifyNow(String key, int confidence, {int minGapMs = 90 * 1000}) {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final last = _lastNotifyMs[key] ?? 0;
-    final lastConf = _lastNotifyConf[key] ?? 0;
-    if (now - last >= minGapMs) return true;
-    if (confidence >= lastConf + 5) return true;
-    return false;
-  }
-
   void _recordApex({
     required String pair,
     required String side,
     required int confidence,
     required String grade,
     required String source,
-    bool notify = true,
     double buyUsd = 0,
     double sellUsd = 0,
     double dayVolumeUsd = 0,
@@ -862,69 +885,17 @@ class ObserverController extends ChangeNotifier {
         source: source,
       ),
     );
-    if (isNew) unawaited(_apexLog.save());
-
-    final notifyKey = 'apex|$pair|$side|$grade';
-    final shouldPing = notify &&
-        (grade == 'A+' || grade == 'A') &&
-        _shouldNotifyNow(notifyKey, confidence);
-    if (shouldPing) {
-      _markNotified(notifyKey, confidence);
-      unawaited(_ensureAlertPermission());
-      unawaited(_sounds.playAPlusAlert(isBuy: side == 'Buy'));
-      _notifications.showAPlus(
-        side: side,
-        pair: pair,
-        confidence: confidence,
-        buyUsd: buyUsd,
-        sellUsd: sellUsd,
-        grade: grade,
-      );
-      _pushLiveAlert(
-        LiveAlert(
-          id: 'apex-$pair-$side-${DateTime.now().millisecondsSinceEpoch}',
-          title: '$grade $side · $pair',
-          detail:
-              '$confidence% · buy ${Moneyish.usd(buyUsd)} / sell ${Moneyish.usd(sellUsd)}',
-          side: side,
-          pair: pair,
-          grade: grade,
-          confidence: confidence,
-          at: DateTime.now(),
-          kind: 'apex',
-        ),
-      );
-    } else if (isNew) {
+    // Sound/browser alerts fire only from _fireTakeAlert (confirmed TAKE).
+    // Setup/A+ rows are logged silently for history/learning — never ping.
+    if (isNew) {
+      unawaited(_apexLog.save());
       notifyListeners();
     }
   }
 
   void _captureAPlusSetups() {
-    for (final alert in focusAlerts) {
-      if (alert.grade != 'A+' && alert.grade != 'A') continue;
-      if (alert.direction != 'Buy' && alert.direction != 'Sell') continue;
-      double buy = 0;
-      double sell = 0;
-      double day = alert.dayVolumeUsd;
-      for (final row in pairStats) {
-        if (row.pair == alert.pair) {
-          buy = row.buyUsd;
-          sell = row.sellUsd;
-          day = row.dayVolumeUsd;
-          break;
-        }
-      }
-      _recordApex(
-        pair: alert.pair,
-        side: alert.direction,
-        confidence: alert.confidence,
-        grade: alert.grade,
-        source: 'setup',
-        buyUsd: buy,
-        sellUsd: sell,
-        dayVolumeUsd: day,
-      );
-    }
+    // Intentionally silent: unconfirmed A+/A setups must not alert.
+    // Confirmed TAKEs are recorded via _maybeAlertAction → _recordApex(source: take).
   }
 
   Future<void> loadSettings() async {
@@ -949,6 +920,7 @@ class ObserverController extends ChangeNotifier {
     }
     await _memory.load();
     await _apexLog.load();
+    await _pendingMagnets.load();
     notifyListeners();
   }
 
@@ -1037,6 +1009,11 @@ class ObserverController extends ChangeNotifier {
     _timer?.cancel();
     // Poller starts immediately so a slow first load cannot freeze the desk.
     _timer = Timer.periodic(const Duration(seconds: 12), (_) {
+      // Drop expired ready decisions even between TAKEs.
+      if (_apexLog.prune()) {
+        unawaited(_apexLog.save());
+        notifyListeners();
+      }
       if (!_refreshing) refresh();
     });
     unawaited(refresh(force: true));
@@ -1106,19 +1083,33 @@ class ObserverController extends ChangeNotifier {
   }) {
     _marketVolumes = volumes;
     if (replaceOrders) {
-      final live = <String>{};
-      for (final order in orders) {
-        live.add(order.id);
-        final isNew = !_seenIds.contains(order.id);
-        _orders[order.id] = order;
-        if (isNew) {
-          _seenIds.add(order.id);
-          if (_primed && watching && notificationsOn) {
-            _notifications.showOrder(order);
+      // Never wipe a live desk with an empty timeout/partial response.
+      if (orders.isEmpty && _orders.isNotEmpty) {
+        // keep existing walls/fills
+      } else {
+        final live = <String>{};
+        for (final order in orders) {
+          live.add(order.id);
+          final isNew = !_seenIds.contains(order.id);
+          _orders[order.id] = order;
+          if (isNew) {
+            _seenIds.add(order.id);
+            // No per-order pings — alerts only on confirmed TAKE.
           }
         }
+        // Keep recent fills when replacing with a walls-only snapshot.
+        _orders.removeWhere((id, order) {
+          if (live.contains(id)) return false;
+          final isFill =
+              order.source == 'fill' || order.source == 'whalefill';
+          if (isFill) {
+            final age =
+                DateTime.now().difference(order.at).inMinutes.abs();
+            return age > 45;
+          }
+          return true;
+        });
       }
-      _orders.removeWhere((id, _) => !live.contains(id));
     }
 
     final rawRows = _rawPairStats();
@@ -1139,6 +1130,20 @@ class ObserverController extends ChangeNotifier {
     if (active.isNotEmpty) {
       _memory.ingest(active);
       unawaited(_memory.save());
+    }
+    final marks = <String, double>{};
+    for (final market in _markets) {
+      if (market.markPx > 0) {
+        final prior = marks[market.pair] ?? 0;
+        if (market.markPx > prior) marks[market.pair] = market.markPx;
+      }
+    }
+    if (replaceOrders) {
+      _pendingMagnets.ingest(_orders.values, marks: marks);
+      unawaited(_pendingMagnets.save());
+    } else if (marks.isNotEmpty) {
+      _pendingMagnets.refreshMarks(marks);
+      unawaited(_pendingMagnets.save());
     }
     _captureAPlusSetups();
   }
@@ -1188,7 +1193,7 @@ class ObserverController extends ChangeNotifier {
       // Phase 1b: remaining catalogs in background (non-blocking for books).
       unawaited(_expandCatalogInBackground());
 
-      // Phase 2: capped liquid books with hard deadline.
+      // Phase 2: resting walls first (must succeed — this is the desk).
       List<LargeOrder> orders = const [];
       try {
         orders = await _client
@@ -1199,11 +1204,11 @@ class ObserverController extends ChangeNotifier {
               onProgress: (detail, pct) =>
                   _setProgress('Scanning books', detail, pct),
             )
-            .timeout(const Duration(seconds: 20));
+            .timeout(const Duration(seconds: 35));
       } on TimeoutException {
         _setProgress(
           'Partial data',
-          'Book scan timed out · showing volumes now',
+          'Book scan timed out · keeping prior walls',
           90,
         );
       }
@@ -1219,6 +1224,8 @@ class ObserverController extends ChangeNotifier {
         '$coveredPairs/${ExnessPairs.allPairs.length} pairs · ${_orders.length} large orders',
         100,
       );
+      // Phase 3: recent large fills in background — never block/empty the desk.
+      unawaited(_refreshFillsInBackground());
       _instruction = focusActionable
           ? _instruction
           : (_decisionReason.isEmpty
@@ -1354,14 +1361,13 @@ class ObserverController extends ChangeNotifier {
       exchange: order.exchange,
       status: order.status,
       source: order.source,
+      markPx: order.markPx,
     );
     final isNew = !_seenIds.contains(next.id);
     _orders[next.id] = next;
     if (isNew) {
       _seenIds.add(next.id);
-      if (notificationsOn && next.displayUsd >= minUsd) {
-        _notifications.showOrder(next);
-      }
+      // No per-order pings — alerts only on confirmed TAKE.
     }
     final rawRows = _rawPairStats();
     _syncPairHolds(rawRows);
@@ -1384,9 +1390,48 @@ class ObserverController extends ChangeNotifier {
       _markets = full.markets;
       _applySnapshot(
         volumes: full.volumes,
-        orders: _orders.values,
-        replaceOrders: true,
+        orders: const <LargeOrder>[],
+        replaceOrders: false,
       );
+      notifyListeners();
+      unawaited(_refreshFillsInBackground());
+    } catch (_) {}
+  }
+
+  Future<void> _refreshFillsInBackground() async {
+    if (_markets.isEmpty) return;
+    try {
+      final fills = await _client
+          .fetchFillSnapshot(
+            _markets,
+            minUsd: minUsd,
+          )
+          .timeout(const Duration(seconds: 18));
+      if (fills.isEmpty) return;
+      for (final order in fills) {
+        _orders[order.id] = order;
+        _seenIds.add(order.id);
+      }
+      final cutoff = DateTime.now().subtract(const Duration(minutes: 45));
+      _orders.removeWhere((id, order) {
+        if (order.source != 'fill' && order.source != 'whalefill') {
+          return false;
+        }
+        return order.at.isBefore(cutoff);
+      });
+      final rawRows = _rawPairStats();
+      _syncPairHolds(rawRows);
+      final ranked = [...rawRows]..sort((a, b) {
+        final ta = a.dayVolumeUsd + a.totalFlow;
+        final tb = b.dayVolumeUsd + b.totalFlow;
+        return tb.compareTo(ta);
+      });
+      final active = ranked
+          .where((row) => row.dayVolumeUsd > 0 || row.totalFlow > 0)
+          .toList();
+      _updateHeldRank(active);
+      _updateHeldOrderRank();
+      _updateFocusLatch(active);
       notifyListeners();
     } catch (_) {}
   }

@@ -30,7 +30,8 @@ class HyperliquidClient {
   static const _endpoint = 'https://api.hyperliquid.xyz/info';
   static const silentWallet = '0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00';
   static const _requestTimeout = Duration(seconds: 6);
-  static const defaultWallMarkets = 36;
+  /// Keep wall scans fast enough to finish under the desk timeout.
+  static const defaultWallMarkets = 40;
 
   /// Fast first-paint dexes, then the rest.
   static const _priorityDexes = ['xyz', 'cash', 'flx', ''];
@@ -217,9 +218,11 @@ class HyperliquidClient {
     final now = DateTime.now();
     final out = <LargeOrder>[];
 
+    // Deep enough for magnets, light enough to stay under API timeouts.
+    const maxLevels = 40;
     void readSide(dynamic sideLevels, OrderSide side) {
       if (sideLevels is! List) return;
-      for (var i = 0; i < sideLevels.length && i < 12; i++) {
+      for (var i = 0; i < sideLevels.length && i < maxLevels; i++) {
         final row = sideLevels[i];
         if (row is! Map) continue;
         final price = double.tryParse('${row['px']}') ?? 0;
@@ -239,6 +242,7 @@ class HyperliquidClient {
             status: OrderStatus.open,
             source: 'book',
             exchange: 'Hyperliquid book',
+            markPx: market.markPx,
           ),
         );
       }
@@ -250,7 +254,7 @@ class HyperliquidClient {
   }
 
   Future<List<LargeOrder>> fetchSilentWhaleOrders({
-    double minUsd = 100000,
+    double minUsd = 50000,
     FeedProgress? onProgress,
   }) async {
     onProgress?.call('Checking silent whale book…', 88);
@@ -334,6 +338,140 @@ class HyperliquidClient {
     return (markets: markets, volumes: volumesFromMarkets(markets));
   }
 
+  /// Recent public large fills — market often continues in that direction.
+  Future<List<LargeOrder>> fetchRecentLargeTrades(
+    List<MarketCoin> markets, {
+    double minUsd = 50000,
+    int maxMarkets = 12,
+    int lookbackMs = 20 * 60 * 1000,
+    FeedProgress? onProgress,
+  }) async {
+    onProgress?.call('Scanning recent large fills…', 78);
+    final picked = bestMarketPerPair(markets).take(maxMarkets).toList();
+    final cutoff = DateTime.now().millisecondsSinceEpoch - lookbackMs;
+    final map = <String, LargeOrder>{};
+    const chunkSize = 4;
+    for (var i = 0; i < picked.length; i += chunkSize) {
+      final end = i + chunkSize > picked.length ? picked.length : i + chunkSize;
+      final slice = picked.sublist(i, end);
+      onProgress?.call(
+        'Recent fills $end/${picked.length}',
+        78 + (end / picked.length) * 8,
+      );
+      final part = await Future.wait(slice.map((market) async {
+        try {
+          final data = await _post({
+            'type': 'recentTrades',
+            'coin': market.coin,
+          });
+          if (data is! List) return <LargeOrder>[];
+          final out = <LargeOrder>[];
+          for (final row in data) {
+            if (row is! Map) continue;
+            final price = double.tryParse('${row['px']}') ?? 0;
+            final size = double.tryParse('${row['sz']}') ?? 0;
+            final usd = price * size;
+            if (!(usd >= minUsd)) continue;
+            final ts = (row['time'] as num?)?.toInt() ?? 0;
+            final atMs = ts <= 0
+                ? DateTime.now().millisecondsSinceEpoch
+                : (ts < 1e12 ? ts * 1000 : ts);
+            if (atMs < cutoff) continue;
+            final sideRaw = '${row['side']}'.toUpperCase();
+            final side = sideRaw == 'A' || sideRaw == 'ASK' || sideRaw == 'SELL'
+                ? OrderSide.sell
+                : OrderSide.buy;
+            final tid = row['tid'] ?? row['hash'] ?? '$price-$size-$atMs';
+            out.add(
+              LargeOrder(
+                id: 'fill:${market.dex}:${market.coin}:$tid',
+                pair: market.pair,
+                sourceCoin: market.coin,
+                side: side,
+                price: price,
+                sizeUsd: usd,
+                filledUsd: usd,
+                at: DateTime.fromMillisecondsSinceEpoch(atMs),
+                status: OrderStatus.filled,
+                source: 'fill',
+                exchange: 'Hyperliquid fill',
+                markPx: market.markPx,
+              ),
+            );
+          }
+          return out;
+        } catch (_) {
+          return <LargeOrder>[];
+        }
+      }));
+      for (final list in part) {
+        for (final order in list) {
+          map[order.id] = order;
+        }
+      }
+    }
+    return map.values.toList();
+  }
+
+  /// Silent-wallet recent large fills (already executed).
+  Future<List<LargeOrder>> fetchSilentWhaleFills({
+    double minUsd = 50000,
+    int lookbackMs = 45 * 60 * 1000,
+    FeedProgress? onProgress,
+  }) async {
+    onProgress?.call('Checking recent whale fills…', 88);
+    try {
+      final data = await _post({
+        'type': 'userFills',
+        'user': silentWallet,
+        'aggregateByTime': true,
+      });
+      if (data is! List) return [];
+      final cutoff = DateTime.now().millisecondsSinceEpoch - lookbackMs;
+      final out = <LargeOrder>[];
+      for (final row in data) {
+        if (row is! Map) continue;
+        final coin = '${row['coin'] ?? ''}';
+        if (!isLetterMarket(coin)) continue;
+        final pair = ExnessPairs.of(coin);
+        if (pair == null) continue;
+        final price = double.tryParse('${row['px']}') ?? 0;
+        final size = double.tryParse('${row['sz']}') ?? 0;
+        final usd = price * size;
+        if (!(usd >= minUsd)) continue;
+        final ts = (row['time'] as num?)?.toInt() ?? 0;
+        final atMs = ts <= 0
+            ? DateTime.now().millisecondsSinceEpoch
+            : (ts < 1e12 ? ts * 1000 : ts);
+        if (atMs < cutoff) continue;
+        final sideRaw = '${row['side']}'.toUpperCase();
+        final side = sideRaw == 'A' || sideRaw == 'ASK' || sideRaw == 'SELL'
+            ? OrderSide.sell
+            : OrderSide.buy;
+        final tid = row['tid'] ?? row['oid'] ?? '$coin-$atMs';
+        out.add(
+          LargeOrder(
+            id: 'whalefill:$tid',
+            pair: pair,
+            sourceCoin: coin,
+            side: side,
+            price: price,
+            sizeUsd: usd,
+            filledUsd: usd,
+            at: DateTime.fromMillisecondsSinceEpoch(atMs),
+            status: OrderStatus.filled,
+            source: 'whalefill',
+            exchange: 'Hyperliquid whale fill',
+          ),
+        );
+      }
+      return out;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// Core desk feed: resting walls + open whale orders only (fast/reliable).
   Future<List<LargeOrder>> fetchOrderSnapshot(
     List<MarketCoin> markets, {
     double minUsd = 50000,
@@ -350,10 +488,38 @@ class HyperliquidClient {
       fetchSilentWhaleOrders(minUsd: minUsd, onProgress: onProgress),
     ]);
     final map = <String, LargeOrder>{};
-    for (final order in [...parts[0], ...parts[1]]) {
-      map[order.id] = order;
+    for (final list in parts) {
+      for (final order in list) {
+        map[order.id] = order;
+      }
     }
-    onProgress?.call('Orders ready · ${map.length} large levels', 96);
+    onProgress?.call('Walls ready · ${map.length} large levels', 92);
+    return map.values.toList()
+      ..sort((a, b) => b.displayUsd.compareTo(a.displayUsd));
+  }
+
+  /// Recent executed large fills — merge after walls so timeouts never empty the desk.
+  Future<List<LargeOrder>> fetchFillSnapshot(
+    List<MarketCoin> markets, {
+    double minUsd = 50000,
+    FeedProgress? onProgress,
+  }) async {
+    final parts = await Future.wait([
+      fetchRecentLargeTrades(
+        markets,
+        minUsd: minUsd,
+        maxMarkets: 12,
+        onProgress: onProgress,
+      ),
+      fetchSilentWhaleFills(minUsd: minUsd, onProgress: onProgress),
+    ]);
+    final map = <String, LargeOrder>{};
+    for (final list in parts) {
+      for (final order in list) {
+        map[order.id] = order;
+      }
+    }
+    onProgress?.call('Fills ready · ${map.length} large fills', 98);
     return map.values.toList()
       ..sort((a, b) => b.displayUsd.compareTo(a.displayUsd));
   }

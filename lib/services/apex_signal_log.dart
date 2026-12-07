@@ -59,21 +59,45 @@ class ApexSignal {
   }
 }
 
-/// Persists A+ / TAKE signals for ~48h so the desk can show “so far”.
+/// Persists recent TAKE signals for the “ready decisions so far” panel.
 class ApexSignalLog {
   ApexSignalLog();
 
-  static const prefsKey = 'apexSignalsV1';
-  static const retentionMs = 48 * 60 * 60 * 1000;
+  static const prefsKey = 'apexSignalsV2';
+  /// Ready decisions expire quickly — stale TAKEs must leave the list.
+  static const takeRetentionMs = 3 * 60 * 60 * 1000; // 3 hours
+  static const retentionMs = takeRetentionMs;
   static const dedupeMs = 12 * 60 * 1000;
-  static const maxItems = 48;
+  static const maxItems = 24;
 
   final List<ApexSignal> _items = [];
   bool _dirty = false;
 
-  List<ApexSignal> get items => List.unmodifiable(_items);
+  List<ApexSignal> get items {
+    prune();
+    return List.unmodifiable(_items);
+  }
 
-  /// Returns true when a brand-new A+ alert should fire.
+  List<ApexSignal> get confirmedTakes {
+    prune();
+    return List.unmodifiable(
+      _items.where((s) => s.source == 'take'),
+    );
+  }
+
+  /// Drop anything older than the retention window. Returns true if changed.
+  bool prune() {
+    final cutoff = DateTime.now().millisecondsSinceEpoch - takeRetentionMs;
+    final before = _items.length;
+    _items.removeWhere((s) => s.atMs < cutoff);
+    if (_items.length != before) {
+      _dirty = true;
+      return true;
+    }
+    return false;
+  }
+
+  /// Returns true when a brand-new TAKE should be treated as fresh.
   bool record(ApexSignal signal) {
     if (ExnessPairs.allPairs.contains(signal.pair) == false) return false;
     if (signal.grade != 'A+' &&
@@ -83,8 +107,10 @@ class ApexSignalLog {
     }
     if (signal.side != 'Buy' && signal.side != 'Sell') return false;
 
-    final cutoff = DateTime.now().millisecondsSinceEpoch - retentionMs;
-    _items.removeWhere((s) => s.atMs < cutoff);
+    prune();
+
+    final cutoff = DateTime.now().millisecondsSinceEpoch - takeRetentionMs;
+    if (signal.atMs < cutoff) return false;
 
     final existing = _items.indexWhere(
       (s) =>
@@ -92,7 +118,7 @@ class ApexSignalLog {
           (signal.atMs - s.atMs).abs() < dedupeMs,
     );
     if (existing >= 0) {
-      // Refresh the latest reading for the same A+ lean.
+      // Refresh the latest reading for the same lean.
       _items[existing] = signal;
       _items.sort((a, b) => b.atMs.compareTo(a.atMs));
       _dirty = true;
@@ -109,36 +135,43 @@ class ApexSignalLog {
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(prefsKey);
+    var raw = prefs.getString(prefsKey);
+    raw ??= prefs.getString('apexSignalsV1');
     _items.clear();
     if (raw == null || raw.isEmpty) return;
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! List) return;
-      final cutoff = DateTime.now().millisecondsSinceEpoch - retentionMs;
+      final cutoff = DateTime.now().millisecondsSinceEpoch - takeRetentionMs;
       for (final row in decoded) {
         if (row is! Map) continue;
         final signal = ApexSignal.fromJson(
           row.map((k, v) => MapEntry('$k', v)),
         );
         if (signal.atMs >= cutoff &&
-            ExnessPairs.allPairs.contains(signal.pair)) {
+            ExnessPairs.allPairs.contains(signal.pair) &&
+            signal.source == 'take') {
           _items.add(signal);
         }
       }
       _items.sort((a, b) => b.atMs.compareTo(a.atMs));
+      _dirty = true;
+      await save(force: true);
     } catch (_) {
       _items.clear();
     }
   }
 
   Future<void> save({bool force = false}) async {
+    prune();
     if (!_dirty && !force) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       prefsKey,
       jsonEncode(_items.map((s) => s.toJson()).toList()),
     );
+    // Drop legacy long-retention blob so old TAKEs do not resurrect.
+    await prefs.remove('apexSignalsV1');
     _dirty = false;
   }
 }

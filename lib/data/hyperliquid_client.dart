@@ -33,6 +33,19 @@ class HyperliquidClient {
   /// Keep wall scans fast enough to finish under the desk timeout.
   static const defaultWallMarkets = 40;
 
+  /// Always scan these before the rest of the book so a gold or index
+  /// print is not stuck behind a 40-market sweep.
+  static const priorityPairs = {
+    'XAUUSD',
+    'XAGUSD',
+    'XPTUSD',
+    'US500',
+    'USTEC',
+    'US30',
+    'USOIL',
+    'UKOIL',
+  };
+
   /// Fast first-paint dexes, then the rest.
   static const _priorityDexes = ['xyz', 'cash', 'flx', ''];
   static const _allDexes = [
@@ -130,6 +143,26 @@ class HyperliquidClient {
     final list = found.values.toList()
       ..sort((a, b) => b.dayVolumeUsd.compareTo(a.dayVolumeUsd));
     return list;
+  }
+
+  /// Metals and indices first, then the busiest remaining books.
+  List<MarketCoin> priorityMarkets(
+    List<MarketCoin> markets, {
+    int max = 8,
+  }) {
+    final best = bestMarketPerPair(markets);
+    final pinned = <MarketCoin>[];
+    final rest = <MarketCoin>[];
+    for (final market in best) {
+      if (priorityPairs.contains(market.pair)) {
+        pinned.add(market);
+      } else {
+        rest.add(market);
+      }
+    }
+    final ordered = [...pinned, ...rest];
+    if (ordered.length <= max) return ordered;
+    return ordered.sublist(0, max);
   }
 
   List<MarketCoin> bestMarketPerPair(List<MarketCoin> markets) {
@@ -347,7 +380,7 @@ class HyperliquidClient {
     FeedProgress? onProgress,
   }) async {
     onProgress?.call('Scanning recent large fills…', 78);
-    final picked = bestMarketPerPair(markets).take(maxMarkets).toList();
+    final picked = priorityMarkets(markets, max: maxMarkets);
     final cutoff = DateTime.now().millisecondsSinceEpoch - lookbackMs;
     final map = <String, LargeOrder>{};
     const chunkSize = 4;
@@ -360,10 +393,12 @@ class HyperliquidClient {
       );
       final part = await Future.wait(slice.map((market) async {
         try {
-          final data = await _post({
+          final body = <String, dynamic>{
             'type': 'recentTrades',
             'coin': market.coin,
-          });
+          };
+          if (market.dex.isNotEmpty) body['dex'] = market.dex;
+          final data = await _post(body);
           if (data is! List) return <LargeOrder>[];
           final out = <LargeOrder>[];
           for (final row in data) {
@@ -469,6 +504,35 @@ class HyperliquidClient {
     } catch (_) {
       return [];
     }
+  }
+
+  /// Gold, silver, and the main indices: book plus the last few minutes of fills.
+  Future<List<LargeOrder>> fetchPriorityPrints(
+    List<MarketCoin> markets, {
+    double minUsd = 50000,
+  }) async {
+    final picked = priorityMarkets(markets);
+    if (picked.isEmpty) return [];
+    final parts = await Future.wait([
+      fetchBookWalls(
+        picked,
+        minUsd: minUsd,
+        maxMarkets: picked.length,
+      ),
+      fetchRecentLargeTrades(
+        picked,
+        minUsd: minUsd,
+        maxMarkets: picked.length,
+        lookbackMs: 3 * 60 * 1000,
+      ),
+    ]);
+    final map = <String, LargeOrder>{};
+    for (final list in parts) {
+      for (final order in list) {
+        map[order.id] = order;
+      }
+    }
+    return map.values.toList();
   }
 
   /// Core desk feed: resting walls + open whale orders only (fast/reliable).

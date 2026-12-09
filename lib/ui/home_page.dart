@@ -221,6 +221,10 @@ class _HomePageState extends State<HomePage> {
                     dirColor: _dirColor,
                   ),
                 if (c.focusActionable) const SizedBox(height: 8),
+                if (c.latestOrderAlert != null) ...[
+                  _OrderPrintStrip(alert: c.latestOrderAlert!, dirColor: _dirColor),
+                  const SizedBox(height: 8),
+                ],
                 _ConfirmedFocusPanel(
                   actionable: c.focusActionable,
                   confirming: c.isConfirming,
@@ -1337,12 +1341,12 @@ class _ConfirmedFocusPanel extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             const Text(
-              'No sound until TAKE locks. Do nothing until then.',
+              'Large orders sound as they print. TAKE still waits for a lock.',
               style: TextStyle(color: AppTheme.muted, fontSize: 12),
             ),
           ] else ...[
             const Text(
-              'Sound and notifications fire only when a TAKE is confirmed.',
+              'A large wall or fill sounds immediately. TAKE still needs confirmation.',
               style: TextStyle(
                 color: AppTheme.muted,
                 fontSize: 13,
@@ -1618,6 +1622,53 @@ class _ReadyAttentionStripState extends State<_ReadyAttentionStrip>
               color: AppTheme.text,
               fontWeight: FontWeight.w700,
               fontSize: 12,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OrderPrintStrip extends StatelessWidget {
+  const _OrderPrintStrip({
+    required this.alert,
+    required this.dirColor,
+  });
+
+  final LiveAlert alert;
+  final Color Function(String) dirColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = dirColor(alert.side);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color, width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'LARGE ORDER · ${alert.grade}',
+            style: TextStyle(
+              color: color,
+              fontWeight: FontWeight.w900,
+              fontSize: 12,
+              letterSpacing: 0.4,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '${alert.title} · ${alert.detail}',
+            style: const TextStyle(
+              color: AppTheme.text,
+              fontWeight: FontWeight.w800,
+              fontSize: 14,
             ),
           ),
         ],

@@ -58,9 +58,10 @@ class LiveAlert {
   final String grade;
   final int confidence;
   final DateTime at;
-  final String kind; // take | apex
+  final String kind; // take | order | apex
 
   bool get isTake => kind == 'take';
+  bool get isOrder => kind == 'order';
 }
 
 class ObserverController extends ChangeNotifier {
@@ -92,8 +93,15 @@ class ObserverController extends ChangeNotifier {
   int _heldOrderRankSince = 0;
   String _viewFingerprint = '';
   Timer? _timer;
+  Timer? _fastTimer;
   bool _primed = false;
+  bool _printsPrimed = false;
+  bool _fastScanning = false;
+  final Set<String> _announcedOrderIds = {};
   bool _refreshing = false;
+  bool _catalogRefreshing = false;
+  int _lastFullCatalogMs = 0;
+  int _lastFillRefreshMs = 0;
 
   double minUsd = 50000;
   bool notificationsOn = true;
@@ -146,6 +154,14 @@ class ObserverController extends ChangeNotifier {
   int get focusConfidence => _focusConfidence;
   List<ApexSignal> get apexSignalsSoFar => _apexLog.items;
   List<LiveAlert> get liveAlerts => List.unmodifiable(_liveAlerts);
+
+  /// Newest large-order print (wall or fill), separate from a confirmed TAKE.
+  LiveAlert? get latestOrderAlert {
+    for (final alert in _liveAlerts) {
+      if (alert.isOrder) return alert;
+    }
+    return null;
+  }
   bool get notificationsAllowed => _notifications.allowed;
   String? get notificationHint => _notifications.deniedHint;
   int get unreadAlertCount => _liveAlerts.length;
@@ -753,12 +769,10 @@ class ObserverController extends ChangeNotifier {
   }
 
   void _pushLiveAlert(LiveAlert alert) {
-    // Only confirmed TAKE alerts are kept in the live stack.
-    if (!alert.isTake) return;
+    if (!alert.isTake && !alert.isOrder) return;
     _liveAlerts.removeWhere(
       (a) => a.pair == alert.pair && a.side == alert.side && a.kind == alert.kind,
     );
-    _liveAlerts.removeWhere((a) => !a.isTake);
     _liveAlerts.insert(0, alert);
     if (_liveAlerts.length > 8) {
       _liveAlerts.removeRange(8, _liveAlerts.length);
@@ -772,8 +786,67 @@ class ObserverController extends ChangeNotifier {
         notifyListeners();
       }
     });
-    _armNagTimer();
+    if (alert.isTake) _armNagTimer();
     notifyListeners();
+  }
+
+  /// Speak a new large wall or a fill that just printed. The first book is
+  /// remembered only, so opening the desk does not replay the whole ladder.
+  void _announcePrints(Iterable<LargeOrder> orders, {required bool allowWalls}) {
+    final fresh = <LargeOrder>[];
+    for (final order in orders) {
+      if (_announcedOrderIds.contains(order.id)) continue;
+      _announcedOrderIds.add(order.id);
+      if (!_printsPrimed) continue;
+      final usd = order.displayUsd;
+      final isFill = order.source == 'fill' ||
+          order.source == 'whalefill' ||
+          order.status == OrderStatus.filled;
+      if (isFill) {
+        if (usd < 75000) continue;
+        final age = DateTime.now().difference(order.at);
+        if (age > const Duration(seconds: 90) || age.isNegative) continue;
+        fresh.add(order);
+      } else if (allowWalls) {
+        final metal = order.pair == 'XAUUSD' || order.pair == 'XAGUSD';
+        if (usd < (metal ? 100000 : 250000)) continue;
+        fresh.add(order);
+      }
+    }
+    if (_announcedOrderIds.length > 5000) {
+      _announcedOrderIds.removeWhere((id) => !_orders.containsKey(id));
+    }
+    // Cap a burst so one scan cannot stack a dozen sounds.
+    for (final order in fresh.take(3)) {
+      unawaited(_fireOrderAlert(order));
+    }
+  }
+
+  Future<void> _fireOrderAlert(LargeOrder order) async {
+    final side = order.isBuy ? 'BUY' : 'SELL';
+    final isFill = order.source == 'fill' ||
+        order.source == 'whalefill' ||
+        order.status == OrderStatus.filled;
+    final kind = isFill ? 'FILL' : 'WALL';
+    final money = Moneyish.usd(order.displayUsd);
+    final title = '$kind $side · ${order.pair}';
+    await _ensureAlertPermission();
+    unawaited(_sounds.playActionAlert(isBuy: order.isBuy));
+    _notifications.showOrder(order);
+    _notifications.flashTitle('$title · $money', seconds: 18);
+    _pushLiveAlert(
+      LiveAlert(
+        id: 'order-${order.id}',
+        title: title,
+        detail: '$money · ${Moneyish.price(order.price)} · ${order.exchange}',
+        side: side == 'BUY' ? 'Buy' : 'Sell',
+        pair: order.pair,
+        grade: kind,
+        confidence: 0,
+        at: DateTime.now(),
+        kind: 'order',
+      ),
+    );
   }
 
   void dismissUrgentBanner() {
@@ -1016,6 +1089,11 @@ class ObserverController extends ChangeNotifier {
       }
       if (!_refreshing) refresh();
     });
+    _fastTimer?.cancel();
+    _fastTimer = Timer.periodic(const Duration(seconds: 6), (_) {
+      if (_markets.isEmpty || _fastScanning) return;
+      unawaited(_scanPriorityPrints());
+    });
     unawaited(refresh(force: true));
     unawaited(_ensureAlertPermission());
   }
@@ -1024,6 +1102,8 @@ class ObserverController extends ChangeNotifier {
     watching = false;
     _timer?.cancel();
     _timer = null;
+    _fastTimer?.cancel();
+    _fastTimer = null;
     _bannerTimer?.cancel();
     _nagTimer?.cancel();
     _nagTimer = null;
@@ -1094,7 +1174,6 @@ class ObserverController extends ChangeNotifier {
           _orders[order.id] = order;
           if (isNew) {
             _seenIds.add(order.id);
-            // No per-order pings — alerts only on confirmed TAKE.
           }
         }
         // Keep recent fills when replacing with a walls-only snapshot.
@@ -1146,6 +1225,9 @@ class ObserverController extends ChangeNotifier {
       unawaited(_pendingMagnets.save());
     }
     _captureAPlusSetups();
+    if (replaceOrders && orders.isNotEmpty) {
+      _announcePrints(orders, allowWalls: _printsPrimed);
+    }
   }
 
   Future<void> refresh({bool force = false}) async {
@@ -1162,7 +1244,9 @@ class ObserverController extends ChangeNotifier {
       notifyListeners();
     }
     try {
-      // Phase 1a: priority dexes only for a fast first paint.
+      // Phase 1a: priority dexes only for a fast first paint. Once the full
+      // catalog has loaded, keep it for book scans instead of replacing it
+      // with this smaller list on every poll.
       final fastSnap = await _client
           .fetchMarketSnapshot(
             priorityOnly: true,
@@ -1170,7 +1254,7 @@ class ObserverController extends ChangeNotifier {
                 _setProgress('Loading volumes', detail, pct),
           )
           .timeout(const Duration(seconds: 12));
-      _markets = fastSnap.markets;
+      if (_markets.isEmpty) _markets = fastSnap.markets;
       _applySnapshot(
         volumes: fastSnap.volumes,
         orders: const <LargeOrder>[],
@@ -1196,9 +1280,10 @@ class ObserverController extends ChangeNotifier {
       // Phase 2: resting walls first (must succeed — this is the desk).
       List<LargeOrder> orders = const [];
       try {
+        final scanMarkets = _markets.isEmpty ? fastSnap.markets : _markets;
         orders = await _client
             .fetchOrderSnapshot(
-              _markets.isEmpty ? fastSnap.markets : _markets,
+              scanMarkets,
               minUsd: minUsd,
               maxMarkets: HyperliquidClient.defaultWallMarkets,
               onProgress: (detail, pct) =>
@@ -1217,6 +1302,7 @@ class ObserverController extends ChangeNotifier {
         volumes: _marketVolumes.isEmpty ? fastSnap.volumes : _marketVolumes,
         orders: orders,
       );
+      if (orders.isNotEmpty) _printsPrimed = true;
       await _persistFocus();
       error = null;
       _setProgress(
@@ -1385,21 +1471,38 @@ class ObserverController extends ChangeNotifier {
   }
 
   Future<void> _expandCatalogInBackground() async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    // metaAndAssetCtxs is a relatively expensive info request. Refresh the
+    // full catalog periodically, not on every 12-second desk poll.
+    if (_catalogRefreshing || now - _lastFullCatalogMs < 5 * 60 * 1000) {
+      return;
+    }
+    _catalogRefreshing = true;
+    _lastFullCatalogMs = now;
     try {
       final full = await _client.fetchMarketSnapshot(priorityOnly: false);
       _markets = full.markets;
+      _lastFullCatalogMs = DateTime.now().millisecondsSinceEpoch;
       _applySnapshot(
         volumes: full.volumes,
         orders: const <LargeOrder>[],
         replaceOrders: false,
       );
       notifyListeners();
-      unawaited(_refreshFillsInBackground());
-    } catch (_) {}
+    } catch (_) {
+      // Keep the last good catalog and retry after the cooldown.
+    } finally {
+      _catalogRefreshing = false;
+    }
   }
 
   Future<void> _refreshFillsInBackground() async {
     if (_markets.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    // Recent-trade history has a higher API cost than book snapshots. Keep
+    // it supplementary and avoid launching duplicate scans in one minute.
+    if (now - _lastFillRefreshMs < 20 * 1000) return;
+    _lastFillRefreshMs = now;
     try {
       final fills = await _client
           .fetchFillSnapshot(
@@ -1412,6 +1515,7 @@ class ObserverController extends ChangeNotifier {
         _orders[order.id] = order;
         _seenIds.add(order.id);
       }
+      _announcePrints(fills, allowWalls: false);
       final cutoff = DateTime.now().subtract(const Duration(minutes: 45));
       _orders.removeWhere((id, order) {
         if (order.source != 'fill' && order.source != 'whalefill') {
@@ -1436,9 +1540,46 @@ class ObserverController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _scanPriorityPrints() async {
+    if (_fastScanning || _markets.isEmpty || !watching) return;
+    _fastScanning = true;
+    try {
+      final prints = await _client
+          .fetchPriorityPrints(_markets, minUsd: minUsd)
+          .timeout(const Duration(seconds: 8));
+      if (prints.isEmpty || !watching) return;
+      for (final order in prints) {
+        _orders[order.id] = order;
+        _seenIds.add(order.id);
+      }
+      _announcePrints(prints, allowWalls: _printsPrimed);
+      final rawRows = _rawPairStats();
+      _syncPairHolds(rawRows);
+      final ranked = [...rawRows]..sort((a, b) {
+        final ta = a.dayVolumeUsd + a.totalFlow;
+        final tb = b.dayVolumeUsd + b.totalFlow;
+        return tb.compareTo(ta);
+      });
+      final active = ranked
+          .where((row) => row.dayVolumeUsd > 0 || row.totalFlow > 0)
+          .toList();
+      coveredPairs = active.length;
+      _updateHeldRank(active);
+      _updateHeldOrderRank();
+      _updateFocusLatch(active);
+      lastSync = DateTime.now();
+      notifyListeners();
+    } catch (_) {
+      // The 12s full scan still owns the desk if this lane times out.
+    } finally {
+      _fastScanning = false;
+    }
+  }
+
   @override
   void dispose() {
     _timer?.cancel();
+    _fastTimer?.cancel();
     _bannerTimer?.cancel();
     _nagTimer?.cancel();
     _stopLoadTicker();

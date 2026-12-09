@@ -136,7 +136,7 @@ class _HomePageState extends State<HomePage> {
     final held = c.focusSince == null ? null : MoneyFormat.clock(c.focusSince!);
     final confirmed = c.confirmedSetups;
     final confirmedTakes = c.confirmedTakesSoFar;
-    final orders = c.orders.take(36).toList();
+    final orders = c.fillSignals.take(36).toList();
     final pendingCount = c.listablePendingOrders.length;
     final parkedCount = c.intentionalPendingOrders.length;
     final rows = c.filteredPairStats(_query);
@@ -1341,12 +1341,12 @@ class _ConfirmedFocusPanel extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             const Text(
-              'Large orders sound as they print. TAKE still waits for a lock.',
+              'Filled orders sound as they print, with the fill time. TAKE still waits for a lock.',
               style: TextStyle(color: AppTheme.muted, fontSize: 12),
             ),
           ] else ...[
             const Text(
-              'A large wall or fill sounds immediately. TAKE still needs confirmation.',
+              'A large fill sounds immediately, with its print time. TAKE still needs confirmation.',
               style: TextStyle(
                 color: AppTheme.muted,
                 fontSize: 13,
@@ -1654,7 +1654,7 @@ class _OrderPrintStrip extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'LARGE ORDER · ${alert.grade}',
+            'FILLED ORDER · ${MoneyFormat.signalTime(alert.at)}',
             style: TextStyle(
               color: color,
               fontWeight: FontWeight.w900,
@@ -1773,7 +1773,7 @@ class _BigOrderStrip extends StatelessWidget {
           const Padding(
             padding: EdgeInsets.fromLTRB(10, 8, 10, 2),
             child: Text(
-              'BIG BUY / BIG SELL · WALLS + FILLS',
+              'FILLED ORDERS · SIGNALS',
               style: TextStyle(
                 fontWeight: FontWeight.w800,
                 fontSize: 12,
@@ -1784,7 +1784,7 @@ class _BigOrderStrip extends StatelessWidget {
           const Padding(
             padding: EdgeInsets.fromLTRB(10, 0, 10, 6),
             child: Text(
-              'Resting walls + recent large fills (fills often lead the move).',
+              'Only filled orders. Time is when the fill printed.',
               style: TextStyle(color: AppTheme.muted, fontSize: 11),
             ),
           ),
@@ -1793,7 +1793,7 @@ class _BigOrderStrip extends StatelessWidget {
             child: orders.isEmpty
                 ? const Center(
                     child: Text(
-                      'Loading big orders…',
+                      'No filled orders yet',
                       style: TextStyle(color: AppTheme.muted, fontSize: 12),
                     ),
                   )
@@ -1807,14 +1807,11 @@ class _BigOrderStrip extends StatelessWidget {
                         parent: ClampingScrollPhysics(),
                       ),
                       itemCount: orders.length,
-                      itemExtent: 32,
+                      itemExtent: 34,
                       itemBuilder: (context, index) {
                         final order = orders[index];
                         final color =
                             order.isBuy ? AppTheme.buy : AppTheme.sell;
-                        final isFill = order.status == OrderStatus.filled ||
-                            order.source == 'fill' ||
-                            order.source == 'whalefill';
                         return Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           child: Row(
@@ -1822,11 +1819,22 @@ class _BigOrderStrip extends StatelessWidget {
                               Expanded(
                                 flex: 3,
                                 child: Text(
-                                  '${order.pair}${isFill ? ' ·F' : ''}',
+                                  MoneyFormat.signalTime(order.at),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 11,
+                                    color: AppTheme.text,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 3,
+                                child: Text(
+                                  order.pair,
                                   style: TextStyle(
                                     fontWeight: FontWeight.w700,
                                     fontSize: 12,
-                                    color: isFill ? color : AppTheme.text,
+                                    color: color,
                                   ),
                                 ),
                               ),

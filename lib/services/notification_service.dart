@@ -63,10 +63,11 @@ class NotificationService {
   }
 
   void showOrder(LargeOrder order) {
+    final when = MoneyFormat.signalTime(order.at);
     _push(
-      title: '${order.pair} ${order.isBuy ? 'BUY' : 'SELL'}',
+      title: '${order.pair} ${order.isBuy ? 'BUY' : 'SELL'} FILL · $when',
       body:
-          '${MoneyFormat.usd(order.displayUsd)} · ${MoneyFormat.price(order.price)} · ${order.exchange}',
+          '$when · ${MoneyFormat.usd(order.displayUsd)} · ${MoneyFormat.price(order.price)} · ${order.exchange}',
       tag: 'order-${order.id}',
       urgent: false,
       flashTitle: false,

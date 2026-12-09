@@ -20,10 +20,26 @@ class MoneyFormat {
   }
 
   static String clock(DateTime at) {
-    final h = at.hour.toString().padLeft(2, '0');
-    final m = at.minute.toString().padLeft(2, '0');
-    final s = at.second.toString().padLeft(2, '0');
+    final local = at.toLocal();
+    final h = local.hour.toString().padLeft(2, '0');
+    final m = local.minute.toString().padLeft(2, '0');
+    final s = local.second.toString().padLeft(2, '0');
     return '$h:$m:$s';
+  }
+
+  /// Print time for a filled order. Today is the clock; older prints keep the date.
+  static String signalTime(DateTime at) {
+    final local = at.toLocal();
+    final now = DateTime.now();
+    final sameDay = local.year == now.year &&
+        local.month == now.month &&
+        local.day == now.day;
+    if (sameDay) return clock(local);
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${local.day} ${months[local.month - 1]} ${clock(local)}';
   }
 
   static String asOf(DateTime at) {

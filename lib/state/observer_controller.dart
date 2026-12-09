@@ -222,6 +222,19 @@ class ObserverController extends ChangeNotifier {
   List<PendingMagnet> get approachingPendingOrders =>
       _pendingMagnets.approaching;
 
+  bool _isFilledOrder(LargeOrder order) {
+    return order.status == OrderStatus.filled ||
+        order.source == 'fill' ||
+        order.source == 'whalefill';
+  }
+
+  /// Executed prints only, newest first. Resting walls are not signals.
+  List<LargeOrder> get fillSignals {
+    final fills = _orders.values.where(_isFilledOrder).toList()
+      ..sort((a, b) => b.at.compareTo(a.at));
+    return fills;
+  }
+
   List<LargeOrder> get orders {
     final byId = {for (final order in _orders.values) order.id: order};
     final fresh = _orders.values.toList()
@@ -790,28 +803,18 @@ class ObserverController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Speak a new large wall or a fill that just printed. The first book is
-  /// remembered only, so opening the desk does not replay the whole ladder.
-  void _announcePrints(Iterable<LargeOrder> orders, {required bool allowWalls}) {
+  /// Speak a fill that just printed. Resting walls are remembered, not signaled.
+  /// The first book is silent so opening the desk does not replay history.
+  void _announcePrints(Iterable<LargeOrder> orders) {
     final fresh = <LargeOrder>[];
     for (final order in orders) {
       if (_announcedOrderIds.contains(order.id)) continue;
       _announcedOrderIds.add(order.id);
-      if (!_printsPrimed) continue;
-      final usd = order.displayUsd;
-      final isFill = order.source == 'fill' ||
-          order.source == 'whalefill' ||
-          order.status == OrderStatus.filled;
-      if (isFill) {
-        if (usd < 75000) continue;
-        final age = DateTime.now().difference(order.at);
-        if (age > const Duration(seconds: 90) || age.isNegative) continue;
-        fresh.add(order);
-      } else if (allowWalls) {
-        final metal = order.pair == 'XAUUSD' || order.pair == 'XAGUSD';
-        if (usd < (metal ? 100000 : 250000)) continue;
-        fresh.add(order);
-      }
+      if (!_printsPrimed || !_isFilledOrder(order)) continue;
+      if (order.displayUsd < 75000) continue;
+      final age = DateTime.now().difference(order.at);
+      if (age > const Duration(seconds: 90) || age.isNegative) continue;
+      fresh.add(order);
     }
     if (_announcedOrderIds.length > 5000) {
       _announcedOrderIds.removeWhere((id) => !_orders.containsKey(id));
@@ -824,26 +827,23 @@ class ObserverController extends ChangeNotifier {
 
   Future<void> _fireOrderAlert(LargeOrder order) async {
     final side = order.isBuy ? 'BUY' : 'SELL';
-    final isFill = order.source == 'fill' ||
-        order.source == 'whalefill' ||
-        order.status == OrderStatus.filled;
-    final kind = isFill ? 'FILL' : 'WALL';
+    final when = Moneyish.signalTime(order.at);
     final money = Moneyish.usd(order.displayUsd);
-    final title = '$kind $side · ${order.pair}';
+    final title = 'FILL $side · ${order.pair} · $when';
     await _ensureAlertPermission();
     unawaited(_sounds.playActionAlert(isBuy: order.isBuy));
     _notifications.showOrder(order);
-    _notifications.flashTitle('$title · $money', seconds: 18);
+    _notifications.flashTitle(title, seconds: 18);
     _pushLiveAlert(
       LiveAlert(
         id: 'order-${order.id}',
         title: title,
-        detail: '$money · ${Moneyish.price(order.price)} · ${order.exchange}',
+        detail: '$when · $money · ${Moneyish.price(order.price)} · ${order.exchange}',
         side: side == 'BUY' ? 'Buy' : 'Sell',
         pair: order.pair,
-        grade: kind,
+        grade: 'FILL',
         confidence: 0,
-        at: DateTime.now(),
+        at: order.at,
         kind: 'order',
       ),
     );
@@ -1226,7 +1226,7 @@ class ObserverController extends ChangeNotifier {
     }
     _captureAPlusSetups();
     if (replaceOrders && orders.isNotEmpty) {
-      _announcePrints(orders, allowWalls: _printsPrimed);
+      _announcePrints(orders);
     }
   }
 
@@ -1515,7 +1515,7 @@ class ObserverController extends ChangeNotifier {
         _orders[order.id] = order;
         _seenIds.add(order.id);
       }
-      _announcePrints(fills, allowWalls: false);
+      _announcePrints(fills);
       final cutoff = DateTime.now().subtract(const Duration(minutes: 45));
       _orders.removeWhere((id, order) {
         if (order.source != 'fill' && order.source != 'whalefill') {
@@ -1552,7 +1552,7 @@ class ObserverController extends ChangeNotifier {
         _orders[order.id] = order;
         _seenIds.add(order.id);
       }
-      _announcePrints(prints, allowWalls: _printsPrimed);
+      _announcePrints(prints);
       final rawRows = _rawPairStats();
       _syncPairHolds(rawRows);
       final ranked = [...rawRows]..sort((a, b) {
